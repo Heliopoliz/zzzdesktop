@@ -57,7 +57,6 @@ class SuiteStructureTests(unittest.TestCase):
             RESOURCES_DIR / "Fonts" / "README.txt",
             RESOURCES_DIR / "Variables.inc",
             RESOURCES_DIR / "fairy_backend.py",
-            RESOURCES_DIR / "fairy_output.txt",
             RESOURCES_DIR / "fairy_apps.json",
             SUITE_ROOT / "01_SystemMonitor" / ".gitkeep",
             SUITE_ROOT / "02_Clock_Weather" / ".gitkeep",
