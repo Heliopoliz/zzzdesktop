@@ -1,0 +1,94 @@
+# ZZZ Roskellia Desktop & "Fairy" AI Assistant
+
+Zenless Zone Zero (绝区零) — **Roskellia (罗斯凯莉法)** faction themed Windows desktop suite built with native **Rainmeter** Direct2D vector skins and a **Python** Gemini API backend (`google-genai`).
+
+## Directory Structure
+
+```text
+ZZZ_Roskellia_Desktop/
+├── @Resources/
+│   ├── Fonts/                  # Optional custom .ttf/.otf fonts (auto-loaded by Rainmeter)
+│   ├── Variables.inc           # Shared RGBA colors, typography, chamfer metrics, config names
+│   ├── fairy_apps.json         # Optional custom allowlisted app aliases (shell=False)
+│   ├── fairy_backend.py        # Gemini API bridge, Rainmeter bang notifier & safe [CMD:...] handler
+│   └── fairy_output.txt        # UTF-8 IPC bridge file polled by WebParser
+├── 01_SystemMonitor/           # Reserved for CPU/GPU/RAM skins
+├── 02_Clock_Weather/           # Reserved for stylized ZZZ typography clock & date
+├── 03_QuickLaunch_Files/       # Reserved for app shortcuts & file management tiles
+└── 04_Fairy_Terminal/
+    ├── CoreRing/
+    │   └── Fairy_Core_Ring.ini # 60FPS Direct2D rotating core ring
+    └── Terminal/
+        └── Fairy_Terminal.ini  # 45-degree chamfered interactive AI terminal
+```
+
+> **Why sibling subfolders under `04_Fairy_Terminal/`?**  
+> Rainmeter only allows one active `.ini` file per config directory. Placing `Fairy_Core_Ring.ini` and `Fairy_Terminal.ini` in `CoreRing/` and `Terminal/` lets both skins stay loaded simultaneously while still sharing `#@#` (`ZZZ_Roskellia_Desktop\@Resources\`).
+
+## Windows Installation
+
+1. Copy or symlink `ZZZ_Roskellia_Desktop` into your Rainmeter skins folder:
+   ```powershell
+   %USERPROFILE%\Documents\Rainmeter\Skins\ZZZ_Roskellia_Desktop
+   ```
+2. Install Python dependencies (Python 3.10+ recommended):
+   ```powershell
+   python -m pip install -r requirements.txt
+   ```
+3. Configure your Gemini API key as a user environment variable (and restart Rainmeter so it inherits the variable):
+   ```powershell
+   setx GEMINI_API_KEY "your_api_key_here"
+   ```
+4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Roskellia_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
+5. Refresh Rainmeter and load both skins:
+   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
+   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
+
+## Cross-Skin State Linking (`IsThinking`)
+
+1. Clicking the input bar in `Fairy_Terminal.ini` triggers `MeasureInput` (`ExecuteBatch 1-2`).
+2. `Command1` updates `#UserInput#`, sets `IsThinking=1` on `CoreRing` via `!SetVariable`, and triggers `!UpdateMeasure MeasureThinkingState` so the core ring shifts to Glitch Magenta (`255,45,85`) and speeds up rotation.
+3. `Command2` runs `fairy_backend.py` passing `--rainmeter-exe`, `--ring-config`, `--terminal-config`, and `[MeasureInput]` (section variable so Rainmeter supplies the newly entered text instead of expanding `#UserInput#` early).
+4. Once `fairy_backend.py` finishes (including on empty prompts or API errors), its `finally` block writes `fairy_output.txt` atomically and sends:
+   - `!SetVariable IsThinking 0 <ring-config>`
+   - `!UpdateMeasure MeasureThinkingState <ring-config>`
+   - `!CommandMeasure MeasureFairyReply Update <terminal-config>`
+
+Clicking the ring directly toggles `IsThinking` between Standby and Thinking for previewing.
+
+## Safe `[CMD:...]` Command Parser
+
+Fairy's persona can append up to 3 `[CMD:...]` tags to a reply. The backend strips the tags before writing the text to `fairy_output.txt`, executes each allowed command **without a shell** (`shell=False`), and appends concise status lines.
+
+### Hardware Metrics Tags
+- `[CMD:SYSINFO]` (`system`, `status`, `hw`, `hardware`, `系统`, `系统信息`, `状态`, `硬件`)
+- `[CMD:CPU]` (`processor`, `处理器`)
+- `[CMD:RAM]` (`mem`, `memory`, `内存`)
+- `[CMD:DISK]` (`storage`, `硬盘`, `磁盘`)
+- `[CMD:GPU]` (`vram`, `显卡` — uses `nvidia-smi` when available)
+- `[CMD:BATTERY]` (`power`, `电池`, `电量`)
+
+Quick CLI check:
+```bash
+python ZZZ_Roskellia_Desktop/@Resources/fairy_backend.py --no-rainmeter --check-metrics SYSINFO
+```
+
+### Allowlisted Applications
+Built-in aliases (English & Chinese):
+`notepad`/`记事本`, `calc`/`calculator`/`计算器`, `explorer`/`资源管理器`/`文件资源管理器`/`文件管理器`, `taskmgr`/`任务管理器`, `mspaint`/`paint`/`画图`, `terminal`/`wt`/`终端`, `settings`/`设置`/`系统设置`, `snip`/`snippingtool`/`截图`/`截图工具`, `edge`/`msedge`/`浏览器`, `chrome`/`谷歌`/`谷歌浏览器`, `firefox`/`火狐`/`火狐浏览器`, `vscode`/`code`/`vs code`, `steam`, `discord`, `spotify`, `wechat`/`微信`, `qq`.
+
+To add custom applications safely, edit `ZZZ_Roskellia_Desktop/@Resources/fairy_apps.json`:
+```json
+{
+  "apps": {
+    "zzz": ["C:\\Program Files\\HoYoPlay\\launcher.exe"]
+  }
+}
+```
+Any unrecognized alias, path traversal, or shell metacharacter string is rejected with `[DENIED]`.
+
+## Development & Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```

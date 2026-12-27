@@ -1,0 +1,4 @@
+{
+  "_comment": "Optional custom allowlisted application aliases for fairy_backend.py. Map lowercase alias names to either an executable path/command string or a list of argv strings (executed with shell=False). Example: \"zzz\": [\"C:\\\\Program Files\\\\HoYoPlay\\\\launcher.exe\"]",
+  "apps": {}
+}

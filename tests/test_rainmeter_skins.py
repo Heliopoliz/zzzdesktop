@@ -1,0 +1,197 @@
+"""Structural and Rainmeter-syntax sanity tests for ZZZ_Roskellia_Desktop skins."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SUITE_ROOT = REPO_ROOT / "ZZZ_Roskellia_Desktop"
+RESOURCES_DIR = SUITE_ROOT / "@Resources"
+CORE_RING_INI = SUITE_ROOT / "04_Fairy_Terminal" / "CoreRing" / "Fairy_Core_Ring.ini"
+TERMINAL_INI = SUITE_ROOT / "04_Fairy_Terminal" / "Terminal" / "Fairy_Terminal.ini"
+
+SECTION_HEADER_RE = re.compile(r"^\[[^\[\]]+\]$")
+KEY_VALUE_RE = re.compile(r"^(@include|[A-Za-z0-9_]+)\s*=")
+INLINE_TERNARY_RE = re.compile(r"\?[^=]*:")
+
+
+def parse_rainmeter_file(path: Path) -> tuple[dict[str, list[tuple[str, str]]], list[str]]:
+    """Parse a Rainmeter .ini/.inc file preserving duplicate keys if any."""
+    content = path.read_text(encoding="utf-8")
+    sections: dict[str, list[tuple[str, str]]] = {}
+    errors: list[str] = []
+    current: str | None = None
+
+    for lineno, raw_line in enumerate(content.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith(";"):
+            continue
+        if SECTION_HEADER_RE.match(line):
+            current = line[1:-1]
+            sections.setdefault(current, [])
+            continue
+        if current is None:
+            errors.append(f"{path.name}:{lineno}: option outside section: {line!r}")
+            continue
+        if not KEY_VALUE_RE.match(line):
+            errors.append(f"{path.name}:{lineno}: malformed line: {line!r}")
+            continue
+        key, value = line.split("=", 1)
+        sections[current].append((key.strip(), value.strip()))
+
+    return sections, errors
+
+
+def section_dict(sections: dict[str, list[tuple[str, str]]], name: str) -> dict[str, str]:
+    return dict(sections.get(name, []))
+
+
+class SuiteStructureTests(unittest.TestCase):
+    def test_expected_files_and_folders_exist(self):
+        expected_paths = [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "requirements.txt",
+            REPO_ROOT / ".gitignore",
+            RESOURCES_DIR / "Fonts" / "README.txt",
+            RESOURCES_DIR / "Variables.inc",
+            RESOURCES_DIR / "fairy_backend.py",
+            RESOURCES_DIR / "fairy_output.txt",
+            RESOURCES_DIR / "fairy_apps.json",
+            SUITE_ROOT / "01_SystemMonitor" / ".gitkeep",
+            SUITE_ROOT / "02_Clock_Weather" / ".gitkeep",
+            SUITE_ROOT / "03_QuickLaunch_Files" / ".gitkeep",
+            CORE_RING_INI,
+            TERMINAL_INI,
+        ]
+        for path in expected_paths:
+            self.assertTrue(path.exists(), f"Missing expected path: {path}")
+
+    def test_at_most_one_ini_per_skin_directory(self):
+        ini_by_dir: dict[Path, list[Path]] = {}
+        for ini in SUITE_ROOT.rglob("*.ini"):
+            ini_by_dir.setdefault(ini.parent, []).append(ini)
+        for folder, files in ini_by_dir.items():
+            self.assertLessEqual(
+                len(files),
+                1,
+                f"Rainmeter forbids multiple active .ini files in one folder: {folder} -> {files}",
+            )
+
+    def test_all_ini_and_inc_files_are_valid_utf8_and_well_formed(self):
+        files = sorted(list(SUITE_ROOT.rglob("*.ini")) + list(SUITE_ROOT.rglob("*.inc")))
+        self.assertGreaterEqual(len(files), 3)
+        for path in files:
+            sections, errors = parse_rainmeter_file(path)
+            self.assertEqual(errors, [], f"Syntax errors in {path}: {errors}")
+            self.assertTrue(sections, f"No sections found in {path}")
+            for sec_name, pairs in sections.items():
+                for key, val in pairs:
+                    if key == "Text" or re.fullmatch(r"Shape\d*", key):
+                        self.assertIsNone(
+                            INLINE_TERNARY_RE.search(val),
+                            f"Invalid inline ternary in [{sec_name}] {key} of {path.name}: {val!r}",
+                        )
+
+
+class CoreRingSkinTests(unittest.TestCase):
+    def setUp(self):
+        self.sections, self.errors = parse_rainmeter_file(CORE_RING_INI)
+        self.assertEqual(self.errors, [])
+
+    def test_variables_and_state_measures(self):
+        variables = section_dict(self.sections, "Variables")
+        self.assertEqual(variables.get("@include"), "#@#Variables.inc")
+        self.assertEqual(variables.get("IsThinking"), "0")
+
+        for measure in (
+            "MeasureThinkingState",
+            "MeasureNextThinking",
+            "MeasureAngleCW",
+            "MeasureAngleCCW",
+            "MeasureAngleCCWOffset",
+            "MeasurePulseStep",
+            "MeasurePulse",
+            "MeasureGlowAlpha",
+        ):
+            self.assertIn(measure, self.sections, f"Missing measure [{measure}]")
+
+        glow_alpha = section_dict(self.sections, "MeasureGlowAlpha")
+        self.assertIn("Round(", glow_alpha.get("Formula", ""))
+
+        thinking_state = section_dict(self.sections, "MeasureThinkingState")
+        self.assertEqual(thinking_state.get("Formula"), "#IsThinking#")
+        self.assertEqual(thinking_state.get("DynamicVariables"), "1")
+        self.assertIn("IfTrueAction", thinking_state)
+        self.assertIn("IfFalseAction", thinking_state)
+
+        next_thinking = section_dict(self.sections, "MeasureNextThinking")
+        self.assertEqual(next_thinking.get("Formula"), "1 - #IsThinking#")
+
+    def test_shape_canvas_geometry_and_status(self):
+        canvas = section_dict(self.sections, "MeterFairyCanvas")
+        self.assertEqual(canvas.get("Meter"), "Shape")
+        self.assertEqual(canvas.get("Shape"), "Rectangle 0,0,240,240 | Fill Color 0,0,0,1 | StrokeWidth 0")
+        self.assertIn("[MeasureNextThinking]", canvas.get("LeftMouseUpAction", ""))
+
+        shape_entries = {k: v for k, v in canvas.items() if re.fullmatch(r"Shape\d*", k)}
+        self.assertGreaterEqual(len(shape_entries), 8)
+        for key, value in shape_entries.items():
+            self.assertFalse(value.startswith("Arc "), f"Unexpected broken Arc primitive in {key}: {value}")
+            if "Rotate" in value:
+                self.assertRegex(value, r"Rotate\s+\[MeasureAngle(?:CW|CCW|CCWOffset)\]$")
+
+        status = section_dict(self.sections, "MeterStatusText")
+        self.assertEqual(status.get("DynamicVariables"), "1")
+        self.assertEqual(status.get("Text"), "#StatusText#")
+
+
+class TerminalSkinTests(unittest.TestCase):
+    def setUp(self):
+        self.sections, self.errors = parse_rainmeter_file(TERMINAL_INI)
+        self.assertEqual(self.errors, [])
+
+    def test_background_and_webparser_configuration(self):
+        bg = section_dict(self.sections, "MeterBackground")
+        self.assertEqual(bg.get("Meter"), "Shape")
+        self.assertEqual(bg.get("X"), "1")
+        self.assertEqual(bg.get("Y"), "1")
+        self.assertIn("Path MainBox", bg.get("Shape", ""))
+        self.assertIn("ClosePath 1", bg.get("MainBox", ""))
+
+        wp = section_dict(self.sections, "MeasureFairyReply")
+        self.assertEqual(wp.get("Plugin"), "WebParser")
+        self.assertEqual(wp.get("URL"), "file://#@#fairy_output.txt")
+        self.assertEqual(wp.get("RegExp"), "(?si)^(.*)$")
+        self.assertEqual(wp.get("StringIndex"), "1")
+        self.assertEqual(wp.get("CodePage"), "65001")
+        self.assertEqual(wp.get("UpdateRate"), "1")
+        self.assertIn("[!UpdateMeter MeterFairyText]", wp.get("FinishAction", ""))
+
+    def test_input_trigger_and_cross_skin_linking(self):
+        input_box = section_dict(self.sections, "MeterInputBox")
+        self.assertEqual(input_box.get("DynamicVariables"), "1")
+        self.assertEqual(input_box.get("Text"), "> #UserInput#")
+        self.assertIn("ExecuteBatch 1-2", input_box.get("LeftMouseUpAction", ""))
+
+        non_comment = "\n".join(
+            line for line in TERMINAL_INI.read_text(encoding="utf-8").splitlines()
+            if not line.strip().startswith(";")
+        )
+        self.assertEqual(non_comment.count("$UserInput$"), 1, "InputText must use $UserInput$ exactly once")
+
+        inp = section_dict(self.sections, "MeasureInput")
+        self.assertEqual(inp.get("Plugin"), "InputText")
+        cmd1 = inp.get("Command1", "")
+        cmd2 = inp.get("Command2", "")
+        self.assertIn('[!SetVariable UserInput "$UserInput$"]', cmd1)
+        self.assertIn('[!SetVariable IsThinking "1" "#FairyRingConfig#"]', cmd1)
+        self.assertIn('[!UpdateMeasure MeasureThinkingState "#FairyRingConfig#"]', cmd1)
+        self.assertIn('"#@#fairy_backend.py"', cmd2)
+        self.assertIn('"[MeasureInput]"', cmd2)
+        self.assertNotIn('"#UserInput#"', cmd2)
+
+
+if __name__ == "__main__":
+    unittest.main()

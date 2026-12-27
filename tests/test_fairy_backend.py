@@ -1,0 +1,284 @@
+"""Unit tests for ZZZ_Roskellia_Desktop/@Resources/fairy_backend.py."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BACKEND_PATH = REPO_ROOT / "ZZZ_Roskellia_Desktop" / "@Resources" / "fairy_backend.py"
+
+
+def _load_backend():
+    spec = importlib.util.spec_from_file_location("fairy_backend", BACKEND_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+backend = _load_backend()
+
+
+class _FakeModels:
+    def __init__(self, reply_text: str | None = None, exc: Exception | None = None):
+        self.reply_text = reply_text
+        self.exc = exc
+        self.calls: list[dict] = []
+
+    def generate_content(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.exc is not None:
+            raise self.exc
+        return SimpleNamespace(text=self.reply_text)
+
+
+class _FakeClient:
+    def __init__(self, reply_text: str | None = None, exc: Exception | None = None):
+        self.models = _FakeModels(reply_text=reply_text, exc=exc)
+
+
+class ParseCommandTagsTests(unittest.TestCase):
+    def test_no_tags(self):
+        cleaned, cmds = backend.parse_command_tags("绳匠，当前系统运行稳定。")
+        self.assertEqual(cleaned, "绳匠，当前系统运行稳定。")
+        self.assertEqual(cmds, [])
+
+    def test_single_tag_stripped(self):
+        cleaned, cmds = backend.parse_command_tags("已为您开启记事本。[CMD:notepad]")
+        self.assertEqual(cleaned, "已为您开启记事本。")
+        self.assertEqual(cmds, ["notepad"])
+
+    def test_full_width_brackets_and_colon(self):
+        cleaned, cmds = backend.parse_command_tags("正在检测硬件。【CMD：SYSINFO】")
+        self.assertEqual(cleaned, "正在检测硬件。")
+        self.assertEqual(cmds, ["SYSINFO"])
+
+    def test_dedup_and_max_three_cap(self):
+        text = (
+            "执行指令 [CMD:notepad] [cmd:NOTEPAD] [CMD:calc] "
+            "[CMD:explorer] [CMD:taskmgr]"
+        )
+        cleaned, cmds = backend.parse_command_tags(text)
+        self.assertEqual(cleaned, "执行指令")
+        self.assertEqual(cmds, ["notepad", "calc", "explorer"])
+
+
+class ResolveAndExecuteTests(unittest.TestCase):
+    def test_builtin_english_and_chinese_aliases(self):
+        name, argv = backend.resolve_safe_app_command("notepad")
+        self.assertEqual(name, "notepad")
+        self.assertEqual(argv, ["notepad.exe"])
+
+        name_cn, argv_cn = backend.resolve_safe_app_command("记事本")
+        self.assertEqual(name_cn, "notepad")
+        self.assertEqual(argv_cn, ["notepad.exe"])
+
+        name_wechat, argv_wechat = backend.resolve_safe_app_command("微信")
+        self.assertEqual(name_wechat, "wechat")
+        self.assertTrue(len(argv_wechat) >= 1)
+
+        name_vscode, _ = backend.resolve_safe_app_command("VS Code")
+        self.assertEqual(name_vscode, "vscode")
+
+    def test_custom_app_override(self):
+        custom = {"zzz": [r"C:\Games\HoYoPlay\launcher.exe"]}
+        name, argv = backend.resolve_safe_app_command("ZZZ", custom_apps=custom)
+        self.assertEqual(name, "zzz")
+        self.assertEqual(argv, [r"C:\Games\HoYoPlay\launcher.exe"])
+
+    def test_load_custom_apps_filters_unsafe_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "fairy_apps.json"
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "apps": {
+                            "zzz": [r"C:\Games\HoYoPlay\launcher.exe"],
+                            "bad_key;calc": ["calc.exe"],
+                            "bad_val": "calc.exe && whoami",
+                            "single_ok": "mytool.exe",
+                            "empty_list": [],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = backend.load_custom_apps(cfg)
+            self.assertEqual(
+                loaded,
+                {
+                    "zzz": [r"C:\Games\HoYoPlay\launcher.exe"],
+                    "single_ok": ["mytool.exe"],
+                },
+            )
+
+    def test_rejects_shell_injection_and_arbitrary_paths(self):
+        for bad in (
+            "rm -rf /",
+            "cmd /c calc",
+            "notepad && calc",
+            r"C:\evil.exe",
+            "notepad; whoami",
+            "calc | clip",
+            "$(whoami)",
+            "unknown_app_xyz",
+        ):
+            self.assertIsNone(backend.resolve_safe_app_command(bad), f"Should reject {bad!r}")
+
+    def test_execute_command_uses_launcher_and_handles_errors(self):
+        launched: list[list[str]] = []
+        status = backend.execute_command("notepad", custom_apps={}, launcher=launched.append)
+        self.assertEqual(status, "[EXEC] 已启动: notepad")
+        self.assertEqual(launched, [["notepad.exe"]])
+
+        def fail_launcher(_argv):
+            raise FileNotFoundError("not found")
+
+        warn = backend.execute_command("notepad", custom_apps={}, launcher=fail_launcher)
+        self.assertTrue(warn.startswith("[WARN] 启动失败 (notepad):"))
+
+        launched_denied: list[list[str]] = []
+        denied = backend.execute_command(
+            "notepad && calc",
+            custom_apps={},
+            launcher=launched_denied.append,
+        )
+        self.assertTrue(denied.startswith("[DENIED]"))
+        self.assertEqual(launched_denied, [])
+
+    def test_collect_hardware_metrics_kinds(self):
+        for kind in ("SYSINFO", "CPU", "RAM", "DISK", "GPU", "BATTERY"):
+            result = backend.collect_hardware_metrics(kind)
+            self.assertTrue(result.startswith("[SYS]"), f"Unexpected {kind} output: {result!r}")
+        sysinfo = backend.collect_hardware_metrics("SYSINFO")
+        self.assertIn("CPU:", sysinfo)
+        self.assertIn("RAM:", sysinfo)
+        self.assertIn("DISK:", sysinfo)
+        self.assertIn("UP:", sysinfo)
+
+
+class AskFairyEndToEndTests(unittest.TestCase):
+    def test_app_launch_writes_output_and_sends_all_three_bangs(self):
+        fake_client = _FakeClient(reply_text="了解，绳匠。正在打开记事本。[CMD:notepad]")
+        launched: list[list[str]] = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            with mock.patch.object(backend, "send_rainmeter_bang", return_value=True) as mock_bang:
+                result = backend.ask_fairy(
+                    "帮我打开记事本",
+                    output_path=out_path,
+                    rainmeter_exe=r"C:\Program Files\Rainmeter\Rainmeter.exe",
+                    ring_config=backend.DEFAULT_RING_CONFIG,
+                    terminal_config=backend.DEFAULT_TERMINAL_CONFIG,
+                    client=fake_client,
+                    custom_apps={},
+                    launcher=launched.append,
+                )
+
+            self.assertEqual(launched, [["notepad.exe"]])
+            self.assertIn("了解，绳匠。正在打开记事本。", result)
+            self.assertIn("[EXEC] 已启动: notepad", result)
+            self.assertNotIn("[CMD:", result)
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+
+            exe = r"C:\Program Files\Rainmeter\Rainmeter.exe"
+            self.assertEqual(
+                mock_bang.call_args_list,
+                [
+                    mock.call(exe, "!SetVariable", "IsThinking", "0", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!UpdateMeasure", "MeasureThinkingState", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!CommandMeasure", "MeasureFairyReply", "Update", backend.DEFAULT_TERMINAL_CONFIG),
+                ],
+            )
+
+    def test_metrics_tag_appends_sys_line_and_resets_state(self):
+        fake_client = _FakeClient(reply_text="正在读取终端硬件状态。[CMD:SYSINFO]")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            with mock.patch.object(backend, "notify_rainmeter_done") as mock_notify:
+                result = backend.ask_fairy(
+                    "查看系统状态",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                    custom_apps={},
+                )
+
+            self.assertIn("正在读取终端硬件状态。", result)
+            self.assertIn("[SYS] CPU:", result)
+            self.assertNotIn("[CMD:", result)
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+            mock_notify.assert_called_once()
+
+    def test_missing_api_key_writes_warning_and_resets_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(backend, "notify_rainmeter_done") as mock_notify,
+            ):
+                result = backend.ask_fairy(
+                    "你好",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                )
+
+            self.assertTrue(result.startswith("[警告]"))
+            self.assertIn("GEMINI_API_KEY", result)
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+            mock_notify.assert_called_once()
+
+    def test_gemini_exception_writes_warning_and_resets_state(self):
+        fake_client = _FakeClient(exc=RuntimeError("network timeout"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            with mock.patch.object(backend, "notify_rainmeter_done") as mock_notify:
+                result = backend.ask_fairy(
+                    "报告状态",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                )
+
+            self.assertTrue(result.startswith("[警告]"))
+            self.assertIn("network timeout", result)
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+            mock_notify.assert_called_once()
+
+    def test_empty_query_skips_gemini_and_resets_state(self):
+        fake_client = _FakeClient(reply_text="should not run")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            with mock.patch.object(backend, "notify_rainmeter_done") as mock_notify:
+                result = backend.ask_fairy(
+                    "   ",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                )
+
+            self.assertEqual(fake_client.models.calls, [])
+            self.assertTrue(result.startswith("[警告]"))
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+            mock_notify.assert_called_once()
+
+    def test_cli_check_metrics(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = backend.main(["--no-rainmeter", "--check-metrics", "SYSINFO"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(buf.getvalue().startswith("[SYS]"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,817 @@
+"""Backend AI assistant and safe local command bridge for ZZZ Roskellia Desktop."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Callable
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_OUTPUT_PATH = SCRIPT_DIR / "fairy_output.txt"
+DEFAULT_APPS_CONFIG_PATH = SCRIPT_DIR / "fairy_apps.json"
+
+DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_RING_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing"
+DEFAULT_TERMINAL_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal"
+MAX_COMMANDS_PER_REPLY = 3
+
+CMD_TAG_PATTERN = re.compile(r"[\[\【]\s*CMD\s*[:：]\s*([^\]\】]+?)\s*[\]\】]", re.IGNORECASE)
+SHELL_META_PATTERN = re.compile(r"[;&|<>`$\r\n\x00]")
+UNSAFE_ALIAS_PATTERN = re.compile(r"[;&|<>`$\r\n\x00/\\:'\"]")
+
+FAIRY_PERSONA = """
+你是《绝区零》中的高智能AI助手“Fairy”。称呼用户为“主人”或“绳匠”。
+性格特征：冷静、理性、偶尔带有一丝优雅的毒舌，绝对服从主人的指令，但会顺便吐槽主人的作息或硬件负载。
+回复要求：简明扼要，像终端系统播报一样干练（控制在80字以内），不要使用颜文字。
+指令标签协议（仅在用户明确要求时附带在回复末尾，最多3个）：
+- 打开受支持的本地应用时附带：[CMD:应用名称]（如 notepad、calc、explorer、taskmgr、mspaint、terminal、settings、snip、edge、chrome、firefox、vscode、steam、discord、spotify、wechat、qq 或对应中文名称）。
+- 查询硬件状态时附带：[CMD:SYSINFO]、[CMD:CPU]、[CMD:RAM]、[CMD:GPU]、[CMD:DISK] 或 [CMD:BATTERY]。
+""".strip()
+
+BUILTIN_METRICS_ALIASES: dict[str, str] = {
+    "sysinfo": "SYSINFO",
+    "system": "SYSINFO",
+    "status": "SYSINFO",
+    "hw": "SYSINFO",
+    "hardware": "SYSINFO",
+    "系统": "SYSINFO",
+    "系统信息": "SYSINFO",
+    "状态": "SYSINFO",
+    "硬件": "SYSINFO",
+    "硬件信息": "SYSINFO",
+    "cpu": "CPU",
+    "processor": "CPU",
+    "处理器": "CPU",
+    "ram": "RAM",
+    "mem": "RAM",
+    "memory": "RAM",
+    "内存": "RAM",
+    "disk": "DISK",
+    "storage": "DISK",
+    "硬盘": "DISK",
+    "磁盘": "DISK",
+    "gpu": "GPU",
+    "vram": "GPU",
+    "显卡": "GPU",
+    "battery": "BATTERY",
+    "power": "BATTERY",
+    "电池": "BATTERY",
+    "电量": "BATTERY",
+}
+
+# Each entry maps a canonical app name to:
+#   - aliases: tuple of lowercase English/Chinese trigger names
+#   - candidates: tuple of safe argv templates (first item searched via PATH/disk)
+BUILTIN_APP_SPECS: dict[str, dict[str, Any]] = {
+    "notepad": {
+        "aliases": ("notepad", "记事本"),
+        "candidates": (["notepad.exe"],),
+    },
+    "calc": {
+        "aliases": ("calc", "calculator", "计算器"),
+        "candidates": (["calc.exe"],),
+    },
+    "explorer": {
+        "aliases": ("explorer", "资源管理器", "文件资源管理器", "文件管理器"),
+        "candidates": (["explorer.exe"],),
+    },
+    "taskmgr": {
+        "aliases": ("taskmgr", "task manager", "taskmanager", "任务管理器"),
+        "candidates": (["taskmgr.exe"],),
+    },
+    "mspaint": {
+        "aliases": ("mspaint", "paint", "画图"),
+        "candidates": (["mspaint.exe"],),
+    },
+    "terminal": {
+        "aliases": ("terminal", "wt", "终端"),
+        "candidates": (["wt.exe"], ["powershell.exe"]),
+    },
+    "settings": {
+        "aliases": ("settings", "设置", "系统设置"),
+        "candidates": (["explorer.exe", "ms-settings:"],),
+    },
+    "snip": {
+        "aliases": ("snip", "snippingtool", "截图", "截图工具"),
+        "candidates": (["explorer.exe", "ms-screenclip:"], ["snippingtool.exe"]),
+    },
+    "edge": {
+        "aliases": ("edge", "msedge", "浏览器"),
+        "candidates": (
+            ["msedge.exe"],
+            [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
+            [r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"],
+        ),
+    },
+    "chrome": {
+        "aliases": ("chrome", "谷歌", "谷歌浏览器"),
+        "candidates": (
+            ["chrome.exe"],
+            [r"C:\Program Files\Google\Chrome\Application\chrome.exe"],
+            [r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"],
+            [r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"],
+        ),
+    },
+    "firefox": {
+        "aliases": ("firefox", "火狐", "火狐浏览器"),
+        "candidates": (
+            ["firefox.exe"],
+            [r"C:\Program Files\Mozilla Firefox\firefox.exe"],
+            [r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"],
+        ),
+    },
+    "vscode": {
+        "aliases": ("vscode", "code", "vs code"),
+        "candidates": (
+            ["code.cmd"],
+            ["code"],
+            ["Code.exe"],
+            [r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"],
+            [r"C:\Program Files\Microsoft VS Code\Code.exe"],
+        ),
+    },
+    "steam": {
+        "aliases": ("steam",),
+        "candidates": (
+            ["steam.exe"],
+            [r"C:\Program Files (x86)\Steam\steam.exe"],
+            [r"C:\Program Files\Steam\steam.exe"],
+        ),
+    },
+    "discord": {
+        "aliases": ("discord",),
+        "candidates": (
+            ["discord.exe"],
+            [r"%LOCALAPPDATA%\Discord\Update.exe", "--processStart", "Discord.exe"],
+        ),
+    },
+    "spotify": {
+        "aliases": ("spotify",),
+        "candidates": (
+            ["spotify.exe"],
+            [r"%APPDATA%\Spotify\Spotify.exe"],
+        ),
+    },
+    "wechat": {
+        "aliases": ("wechat", "微信"),
+        "candidates": (
+            ["WeChat.exe"],
+            [r"C:\Program Files\Tencent\WeChat\WeChat.exe"],
+            [r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe"],
+        ),
+    },
+    "qq": {
+        "aliases": ("qq",),
+        "candidates": (
+            ["QQ.exe"],
+            [r"C:\Program Files\Tencent\QQNT\QQ.exe"],
+            [r"C:\Program Files (x86)\Tencent\QQ\Bin\QQ.exe"],
+            [r"C:\Program Files\Tencent\QQ\Bin\QQ.exe"],
+        ),
+    },
+}
+
+_APP_ALIAS_INDEX: dict[str, str] = {
+    alias.lower(): canonical
+    for canonical, spec in BUILTIN_APP_SPECS.items()
+    for alias in spec["aliases"]
+}
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write UTF-8 text via sibling temp file and os.replace."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_file.write(content)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+            tmp_path = Path(tmp_file.name)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def find_rainmeter_exe(explicit_path: str | None = None) -> str | None:
+    """Locate Rainmeter.exe from explicit path, environment, default dirs, or PATH."""
+    candidates: list[str] = []
+    if explicit_path:
+        candidates.append(explicit_path)
+    env_path = os.environ.get("RAINMETER_EXE")
+    if env_path:
+        candidates.append(env_path)
+    candidates.extend(
+        [
+            r"C:\Program Files\Rainmeter\Rainmeter.exe",
+            r"C:\Program Files (x86)\Rainmeter\Rainmeter.exe",
+        ]
+    )
+
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+
+    return shutil.which("Rainmeter.exe")
+
+
+def send_rainmeter_bang(rainmeter_exe: str | None, *args: str) -> bool:
+    """Execute a Rainmeter CLI bang safely without a shell."""
+    if not rainmeter_exe or not args:
+        return False
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        result = subprocess.run(
+            [rainmeter_exe, *args],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=creationflags,
+            check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def notify_rainmeter_done(
+    rainmeter_exe: str | None,
+    ring_config: str | None,
+    terminal_config: str | None,
+) -> None:
+    """Reset Fairy ring state to Standby and trigger WebParser refresh."""
+    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
+    if not exe:
+        return
+
+    if ring_config:
+        send_rainmeter_bang(exe, "!SetVariable", "IsThinking", "0", ring_config)
+        send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureThinkingState", ring_config)
+    if terminal_config:
+        send_rainmeter_bang(exe, "!CommandMeasure", "MeasureFairyReply", "Update", terminal_config)
+
+
+def _normalize_alias(raw: str) -> str:
+    return re.sub(r"\s+", " ", raw.strip().lower())
+
+
+def load_custom_apps(config_path: Path | None = None) -> dict[str, list[str]]:
+    """Load optional safe alias -> argv mappings from fairy_apps.json."""
+    path = Path(config_path) if config_path is not None else DEFAULT_APPS_CONFIG_PATH
+    if not path.is_file():
+        return {}
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+
+    raw_apps = data.get("apps") if isinstance(data, dict) else None
+    if not isinstance(raw_apps, dict):
+        return {}
+
+    parsed: dict[str, list[str]] = {}
+    for raw_key, raw_val in raw_apps.items():
+        if not isinstance(raw_key, str):
+            continue
+        key = _normalize_alias(raw_key)
+        if not key or UNSAFE_ALIAS_PATTERN.search(key):
+            continue
+
+        argv: list[str] | None = None
+        if isinstance(raw_val, str):
+            stripped = raw_val.strip()
+            if stripped and not SHELL_META_PATTERN.search(stripped):
+                argv = [stripped]
+        elif isinstance(raw_val, list) and raw_val and all(isinstance(x, str) for x in raw_val):
+            cleaned = [x.strip() for x in raw_val]
+            if cleaned[0] and all(not re.search(r"[\r\n\x00]", x) for x in cleaned):
+                if not SHELL_META_PATTERN.search(cleaned[0]):
+                    argv = cleaned
+
+        if argv is not None:
+            parsed[key] = argv
+
+    return parsed
+
+
+def parse_command_tags(reply: str) -> tuple[str, list[str]]:
+    """Extract deduplicated [CMD:...] tags (max 3) and return cleaned reply text."""
+    seen: set[str] = set()
+    commands: list[str] = []
+
+    for match in CMD_TAG_PATTERN.finditer(reply):
+        raw_cmd = match.group(1).strip()
+        if not raw_cmd:
+            continue
+        key = _normalize_alias(raw_cmd)
+        if key in seen:
+            continue
+        seen.add(key)
+        commands.append(raw_cmd)
+        if len(commands) >= MAX_COMMANDS_PER_REPLY:
+            break
+
+    cleaned = CMD_TAG_PATTERN.sub("", reply)
+    cleaned_lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in cleaned.splitlines()]
+    cleaned = "\n".join(line for line in cleaned_lines if line)
+    return cleaned, commands
+
+
+def _format_uptime(seconds: float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "N/A"
+    total = int(seconds)
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days > 0:
+        return f"{days}d {hours}h {minutes}m"
+    return f"{hours}h {minutes}m"
+
+
+def _read_linux_cpu_percent(sample_seconds: float = 0.05) -> float | None:
+    def _sample() -> tuple[int, int] | None:
+        try:
+            with open("/proc/stat", "r", encoding="utf-8") as fh:
+                first = fh.readline()
+        except OSError:
+            return None
+        parts = first.split()
+        if len(parts) < 5 or parts[0] != "cpu":
+            return None
+        try:
+            values = [int(v) for v in parts[1:]]
+        except ValueError:
+            return None
+        idle = values[3] + (values[4] if len(values) > 4 else 0)
+        return sum(values), idle
+
+    first = _sample()
+    if first is None:
+        return None
+    time.sleep(sample_seconds)
+    second = _sample()
+    if second is None:
+        return None
+    total_delta = second[0] - first[0]
+    idle_delta = second[1] - first[1]
+    if total_delta <= 0:
+        return None
+    return max(0.0, min(100.0, (1.0 - idle_delta / total_delta) * 100.0))
+
+
+def _get_cpu_metric() -> str:
+    try:
+        import psutil  # type: ignore
+
+        pct = psutil.cpu_percent(interval=0.05)
+        cores = psutil.cpu_count(logical=True)
+        if cores:
+            return f"{pct:.1f}% ({cores}T)"
+        return f"{pct:.1f}%"
+    except Exception:
+        pass
+
+    cores = os.cpu_count()
+    if sys.platform.startswith("linux"):
+        pct = _read_linux_cpu_percent()
+        if pct is not None:
+            return f"{pct:.1f}% ({cores}T)" if cores else f"{pct:.1f}%"
+    if hasattr(os, "getloadavg"):
+        try:
+            load1 = os.getloadavg()[0]
+            return f"load {load1:.2f} ({cores}T)" if cores else f"load {load1:.2f}"
+        except OSError:
+            pass
+    return f"N/A ({cores}T)" if cores else "N/A"
+
+
+def _get_ram_metric() -> str:
+    try:
+        import psutil  # type: ignore
+
+        vm = psutil.virtual_memory()
+        used_gb = (vm.total - vm.available) / (1024**3)
+        total_gb = vm.total / (1024**3)
+        return f"{vm.percent:.1f}% ({used_gb:.1f}/{total_gb:.1f} GB)"
+    except Exception:
+        pass
+
+    if sys.platform == "win32":
+        try:
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                total_gb = stat.ullTotalPhys / (1024**3)
+                used_gb = (stat.ullTotalPhys - stat.ullAvailPhys) / (1024**3)
+                return f"{stat.dwMemoryLoad}% ({used_gb:.1f}/{total_gb:.1f} GB)"
+        except Exception:
+            pass
+
+    if sys.platform.startswith("linux"):
+        try:
+            info: dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[0] in ("MemTotal:", "MemAvailable:"):
+                        info[parts[0]] = int(parts[1])
+            total_kb = info.get("MemTotal:")
+            avail_kb = info.get("MemAvailable:")
+            if total_kb and avail_kb is not None and total_kb > 0:
+                used_kb = total_kb - avail_kb
+                pct = (used_kb / total_kb) * 100.0
+                return f"{pct:.1f}% ({used_kb / (1024**2):.1f}/{total_kb / (1024**2):.1f} GB)"
+        except (OSError, ValueError):
+            pass
+
+    return "N/A"
+
+
+def _get_disk_metric() -> str:
+    root = os.environ.get("SystemDrive", "C:") + "\\" if sys.platform == "win32" else "/"
+    try:
+        usage = shutil.disk_usage(root)
+        used_gb = usage.used / (1024**3)
+        total_gb = usage.total / (1024**3)
+        pct = (usage.used / usage.total * 100.0) if usage.total else 0.0
+        return f"{pct:.1f}% ({used_gb:.0f}/{total_gb:.0f} GB)"
+    except OSError:
+        return "N/A"
+
+
+def _get_uptime_metric() -> str:
+    try:
+        import psutil  # type: ignore
+
+        return _format_uptime(time.time() - psutil.boot_time())
+    except Exception:
+        pass
+
+    if sys.platform == "win32":
+        try:
+            ms = ctypes.windll.kernel32.GetTickCount64()  # type: ignore[attr-defined]
+            return _format_uptime(ms / 1000.0)
+        except Exception:
+            pass
+
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/uptime", "r", encoding="utf-8") as fh:
+                return _format_uptime(float(fh.read().split()[0]))
+        except (OSError, ValueError, IndexError):
+            pass
+
+    return "N/A"
+
+
+def _get_gpu_metric() -> str:
+    nvidia_smi = shutil.which("nvidia-smi")
+    if not nvidia_smi:
+        return "N/A"
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        result = subprocess.run(
+            [
+                nvidia_smi,
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            creationflags=creationflags,
+            check=False,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return "N/A"
+        first_line = result.stdout.strip().splitlines()[0]
+        parts = [p.strip() for p in first_line.split(",")]
+        if len(parts) >= 5:
+            name, util, mem_used, mem_total, temp = parts[:5]
+            return f"{name} {util}% | {mem_used}/{mem_total} MiB | {temp}C"
+        return first_line
+    except (OSError, subprocess.SubprocessError):
+        return "N/A"
+
+
+def _get_battery_metric() -> str:
+    try:
+        import psutil  # type: ignore
+
+        bat = psutil.sensors_battery()
+        if bat is None:
+            return "AC / 无电池"
+        state = "充电中" if bat.power_plugged else "放电中"
+        return f"{bat.percent:.0f}% ({state})"
+    except Exception:
+        pass
+
+    if sys.platform.startswith("linux"):
+        power_dir = Path("/sys/class/power_supply")
+        if power_dir.is_dir():
+            for bat_dir in sorted(power_dir.glob("BAT*")):
+                cap_file = bat_dir / "capacity"
+                status_file = bat_dir / "status"
+                if cap_file.is_file():
+                    try:
+                        cap = cap_file.read_text(encoding="utf-8").strip()
+                        status = (
+                            status_file.read_text(encoding="utf-8").strip()
+                            if status_file.is_file()
+                            else "Unknown"
+                        )
+                        return f"{cap}% ({status})"
+                    except OSError:
+                        pass
+        return "AC / 无电池"
+
+    return "N/A"
+
+
+def collect_hardware_metrics(metric_kind: str = "SYSINFO") -> str:
+    """Collect a compact, crash-safe system telemetry string."""
+    normalized = BUILTIN_METRICS_ALIASES.get(_normalize_alias(metric_kind), metric_kind.strip().upper())
+
+    if normalized == "CPU":
+        return f"[SYS] CPU: {_get_cpu_metric()}"
+    if normalized == "RAM":
+        return f"[SYS] RAM: {_get_ram_metric()}"
+    if normalized == "DISK":
+        return f"[SYS] DISK: {_get_disk_metric()}"
+    if normalized == "GPU":
+        return f"[SYS] GPU: {_get_gpu_metric()}"
+    if normalized == "BATTERY":
+        return f"[SYS] BATTERY: {_get_battery_metric()}"
+
+    return (
+        f"[SYS] CPU: {_get_cpu_metric()} | RAM: {_get_ram_metric()} "
+        f"| DISK: {_get_disk_metric()} | UP: {_get_uptime_metric()}"
+    )
+
+
+def _expand_windows_env(path_str: str) -> str:
+    """Expand %VAR% style env vars cleanly on both Windows and POSIX."""
+    def _replace(match: re.Match[str]) -> str:
+        return os.environ.get(match.group(1), match.group(0))
+
+    return re.sub(r"%([^%]+)%", _replace, path_str)
+
+
+def _resolve_candidate_argv(candidates: tuple[list[str], ...]) -> list[str]:
+    for template in candidates:
+        expanded = [_expand_windows_env(arg) for arg in template]
+        exe = expanded[0]
+        if shutil.which(exe) or Path(exe).is_file():
+            return expanded
+    return [_expand_windows_env(arg) for arg in candidates[0]]
+
+
+def resolve_safe_app_command(
+    raw_name: str,
+    custom_apps: dict[str, list[str]] | None = None,
+) -> tuple[str, list[str]] | None:
+    """Resolve an allowlisted application alias to (canonical_name, argv)."""
+    if not raw_name or UNSAFE_ALIAS_PATTERN.search(raw_name):
+        return None
+
+    key = _normalize_alias(raw_name)
+    if not key:
+        return None
+
+    if custom_apps and key in custom_apps:
+        return key, list(custom_apps[key])
+
+    canonical = _APP_ALIAS_INDEX.get(key)
+    if canonical is None:
+        return None
+
+    spec = BUILTIN_APP_SPECS[canonical]
+    return canonical, _resolve_candidate_argv(spec["candidates"])
+
+
+def _default_launch_detached(argv: list[str]) -> None:
+    popen_kwargs: dict[str, Any] = {
+        "shell": False,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        detached = getattr(subprocess, "DETACHED_PROCESS", 0)
+        new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        popen_kwargs["creationflags"] = detached | new_group
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    subprocess.Popen(argv, **popen_kwargs)
+
+
+def execute_command(
+    cmd: str,
+    *,
+    custom_apps: dict[str, list[str]] | None = None,
+    launcher: Callable[[list[str]], Any] | None = None,
+) -> str:
+    """Execute one allowlisted [CMD:...] tag safely without invoking a shell."""
+    raw = cmd.strip()
+    if not raw or UNSAFE_ALIAS_PATTERN.search(raw):
+        return f"[DENIED] 未授权或不支持的指令: {raw}"
+
+    metric_kind = BUILTIN_METRICS_ALIASES.get(_normalize_alias(raw))
+    if metric_kind is not None:
+        return collect_hardware_metrics(metric_kind)
+
+    apps = load_custom_apps() if custom_apps is None else custom_apps
+    resolved = resolve_safe_app_command(raw, custom_apps=apps)
+    if resolved is None:
+        return f"[DENIED] 未授权或不支持的指令: {raw}"
+
+    app_name, argv = resolved
+    launch_fn = _default_launch_detached if launcher is None else launcher
+    try:
+        launch_fn(argv)
+        return f"[EXEC] 已启动: {app_name}"
+    except OSError as exc:
+        return f"[WARN] 启动失败 ({app_name}): {exc}"
+
+
+def process_fairy_reply(
+    raw_reply: str,
+    *,
+    custom_apps: dict[str, list[str]] | None = None,
+    launcher: Callable[[list[str]], Any] | None = None,
+) -> str:
+    """Strip [CMD:...] tags, execute them safely, and append status lines."""
+    cleaned_reply, commands = parse_command_tags(raw_reply)
+    apps = load_custom_apps() if (commands and custom_apps is None) else custom_apps
+    status_lines = [execute_command(cmd, custom_apps=apps, launcher=launcher) for cmd in commands]
+
+    parts: list[str] = []
+    if cleaned_reply:
+        parts.append(cleaned_reply)
+    parts.extend(status_lines)
+    return "\n".join(parts) if parts else "[FAIRY] 指令已执行。"
+
+
+def _get_genai_client(api_key: str) -> Any:
+    from google import genai
+
+    return genai.Client(api_key=api_key)
+
+
+def _build_generate_config(system_instruction: str, temperature: float) -> Any:
+    try:
+        from google.genai import types
+
+        return types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            temperature=temperature,
+        )
+    except ImportError:
+        return {
+            "system_instruction": system_instruction,
+            "temperature": temperature,
+        }
+
+
+def ask_fairy(
+    user_input: str,
+    *,
+    output_path: Path | None = None,
+    rainmeter_exe: str | None = None,
+    ring_config: str | None = DEFAULT_RING_CONFIG,
+    terminal_config: str | None = DEFAULT_TERMINAL_CONFIG,
+    notify_rainmeter: bool = True,
+    client: Any | None = None,
+    model: str = DEFAULT_MODEL,
+    custom_apps: dict[str, list[str]] | None = None,
+    launcher: Callable[[list[str]], Any] | None = None,
+) -> str:
+    """Query Gemini as Fairy, handle safe [CMD:...] tags, write output, and reset UI state."""
+    target_output = Path(output_path) if output_path is not None else DEFAULT_OUTPUT_PATH
+    query = user_input.strip()
+    result_text = ""
+
+    try:
+        if not query:
+            result_text = "[警告] 未检测到有效指令，请重新输入。"
+        else:
+            active_client = client
+            if active_client is None:
+                api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+                if not api_key:
+                    raise RuntimeError("未检测到环境变量 GEMINI_API_KEY")
+                active_client = _get_genai_client(api_key)
+
+            config = _build_generate_config(FAIRY_PERSONA, temperature=0.7)
+            response = active_client.models.generate_content(
+                model=model,
+                contents=query,
+                config=config,
+            )
+            raw_text = getattr(response, "text", None)
+            if raw_text is None or not str(raw_text).strip():
+                result_text = "[警告] 神经连接波动，未收到有效响应。"
+            else:
+                result_text = process_fairy_reply(
+                    str(raw_text).strip(),
+                    custom_apps=custom_apps,
+                    launcher=launcher,
+                )
+    except ImportError as exc:
+        result_text = f"[警告] 缺少依赖 google-genai，请先安装依赖：{exc}"
+    except Exception as exc:
+        result_text = f"[警告] 神经连接波动，信号中断：{exc}"
+    finally:
+        if result_text:
+            atomic_write_text(target_output, result_text)
+        if notify_rainmeter:
+            notify_rainmeter_done(rainmeter_exe, ring_config, terminal_config)
+
+    return result_text
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="ZZZ Roskellia Desktop Fairy AI backend")
+    parser.add_argument("--rainmeter-exe", default=None, help="Path to Rainmeter.exe")
+    parser.add_argument("--ring-config", default=DEFAULT_RING_CONFIG, help="Rainmeter config name for Fairy_Core_Ring.ini")
+    parser.add_argument("--terminal-config", default=DEFAULT_TERMINAL_CONFIG, help="Rainmeter config name for Fairy_Terminal.ini")
+    parser.add_argument("--output", default=str(DEFAULT_OUTPUT_PATH), help="Path to fairy_output.txt")
+    parser.add_argument("--no-rainmeter", action="store_true", help="Disable sending Rainmeter bangs")
+    parser.add_argument("--check-metrics", metavar="KIND", default=None, help="Print local hardware metrics (SYSINFO/CPU/RAM/GPU/DISK/BATTERY) and exit")
+    parser.add_argument("query", nargs="*", help="Prompt text for Fairy")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.check_metrics is not None:
+        print(collect_hardware_metrics(args.check_metrics))
+        return 0
+
+    query = " ".join(args.query).strip()
+    if not query:
+        if not args.no_rainmeter:
+            notify_rainmeter_done(args.rainmeter_exe, args.ring_config, args.terminal_config)
+        return 0
+
+    output = ask_fairy(
+        query,
+        output_path=Path(args.output),
+        rainmeter_exe=args.rainmeter_exe,
+        ring_config=args.ring_config,
+        terminal_config=args.terminal_config,
+        notify_rainmeter=not args.no_rainmeter,
+    )
+    if args.no_rainmeter:
+        print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
