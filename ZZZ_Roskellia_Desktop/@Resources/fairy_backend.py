@@ -19,7 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_OUTPUT_PATH = SCRIPT_DIR / "fairy_output.txt"
 DEFAULT_APPS_CONFIG_PATH = SCRIPT_DIR / "fairy_apps.json"
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_RING_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing"
 DEFAULT_TERMINAL_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal"
 MAX_COMMANDS_PER_REPLY = 3
@@ -717,6 +717,35 @@ def _build_generate_config(system_instruction: str, temperature: float) -> Any:
         }
 
 
+def resolve_model_name(explicit_model: str | None = None) -> str:
+    """Resolve Gemini model ID from explicit argument, FAIRY_MODEL env var, or DEFAULT_MODEL."""
+    raw = (explicit_model or "").strip() or os.environ.get("FAIRY_MODEL", "").strip() or DEFAULT_MODEL
+    return raw.removeprefix("models/").strip() or DEFAULT_MODEL
+
+
+def list_available_models(client: Any | None = None) -> list[str]:
+    """Return sorted unique generateContent-capable model IDs available to GEMINI_API_KEY."""
+    active_client = client
+    if active_client is None:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("未检测到环境变量 GEMINI_API_KEY")
+        active_client = _get_genai_client(api_key)
+
+    models: set[str] = set()
+    for entry in active_client.models.list():
+        name = getattr(entry, "name", None)
+        if not isinstance(name, str) or not name.strip():
+            continue
+        supported = getattr(entry, "supported_actions", None)
+        if supported is not None and "generateContent" not in supported:
+            continue
+        model_id = name.strip().removeprefix("models/").strip()
+        if model_id:
+            models.add(model_id)
+    return sorted(models)
+
+
 def ask_fairy(
     user_input: str,
     *,
@@ -726,7 +755,7 @@ def ask_fairy(
     terminal_config: str | None = DEFAULT_TERMINAL_CONFIG,
     notify_rainmeter: bool = True,
     client: Any | None = None,
-    model: str = DEFAULT_MODEL,
+    model: str | None = None,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
 ) -> str:
@@ -746,9 +775,10 @@ def ask_fairy(
                     raise RuntimeError("未检测到环境变量 GEMINI_API_KEY")
                 active_client = _get_genai_client(api_key)
 
+            active_model = resolve_model_name(model)
             config = _build_generate_config(FAIRY_PERSONA, temperature=0.7)
             response = active_client.models.generate_content(
-                model=model,
+                model=active_model,
                 contents=query,
                 config=config,
             )
@@ -780,6 +810,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ring-config", default=DEFAULT_RING_CONFIG, help="Rainmeter config name for Fairy_Core_Ring.ini")
     parser.add_argument("--terminal-config", default=DEFAULT_TERMINAL_CONFIG, help="Rainmeter config name for Fairy_Terminal.ini")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT_PATH), help="Path to fairy_output.txt")
+    parser.add_argument("--model", default=None, help="Gemini model ID override (defaults to FAIRY_MODEL env var or gemini-3.5-flash-lite)")
+    parser.add_argument("--list-models", action="store_true", help="List generateContent-capable models available to GEMINI_API_KEY and exit")
     parser.add_argument("--no-rainmeter", action="store_true", help="Disable sending Rainmeter bangs")
     parser.add_argument("--check-metrics", metavar="KIND", default=None, help="Print local hardware metrics (SYSINFO/CPU/RAM/GPU/DISK/BATTERY) and exit")
     parser.add_argument("query", nargs="*", help="Prompt text for Fairy")
@@ -789,6 +821,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.list_models:
+        try:
+            models = list_available_models()
+        except ImportError as exc:
+            print(f"[警告] 缺少依赖 google-genai，请先安装依赖：{exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print(f"[警告] 获取模型列表失败：{exc}", file=sys.stderr)
+            return 1
+        for model_id in models:
+            print(model_id)
+        return 0
 
     if args.check_metrics is not None:
         print(collect_hardware_metrics(args.check_metrics))
@@ -807,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
         ring_config=args.ring_config,
         terminal_config=args.terminal_config,
         notify_rainmeter=not args.no_rainmeter,
+        model=args.model,
     )
     if args.no_rainmeter:
         print(output)

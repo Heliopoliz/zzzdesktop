@@ -39,6 +39,13 @@ ZZZ_Roskellia_Desktop/
    ```powershell
    setx GEMINI_API_KEY "your_api_key_here"
    ```
+   The backend defaults to `gemini-3.5-flash-lite`. To check which models your key can access or override the model:
+   ```powershell
+   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --list-models
+   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-3.5-flash-lite "你好"
+   # Or persist an override across Rainmeter runs:
+   setx FAIRY_MODEL "gemini-3.5-flash-lite"
+   ```
 4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Roskellia_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
 5. Refresh Rainmeter and load both skins:
    - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`

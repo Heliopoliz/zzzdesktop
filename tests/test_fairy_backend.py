@@ -280,5 +280,87 @@ class AskFairyEndToEndTests(unittest.TestCase):
         self.assertTrue(buf.getvalue().startswith("[SYS]"))
 
 
+class _FakeModelListClient:
+    def __init__(self, entries):
+        self.models = SimpleNamespace(list=lambda: entries)
+
+
+class ModelConfigurationTests(unittest.TestCase):
+    def test_default_model_is_gemini_35_flash_lite(self):
+        self.assertEqual(backend.DEFAULT_MODEL, "gemini-3.5-flash-lite")
+
+    def test_resolve_model_name_precedence_and_prefix_stripping(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(backend.resolve_model_name(), "gemini-3.5-flash-lite")
+            self.assertEqual(
+                backend.resolve_model_name("models/gemini-3.5-flash"),
+                "gemini-3.5-flash",
+            )
+
+        with mock.patch.dict(os.environ, {"FAIRY_MODEL": "models/gemini-env-model"}, clear=True):
+            self.assertEqual(backend.resolve_model_name(), "gemini-env-model")
+            self.assertEqual(
+                backend.resolve_model_name("models/gemini-explicit"),
+                "gemini-explicit",
+            )
+
+    def test_ask_fairy_passes_resolved_model_to_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            env_client = _FakeClient(reply_text="收到。")
+            with mock.patch.dict(os.environ, {"FAIRY_MODEL": "models/gemini-from-env"}, clear=True):
+                backend.ask_fairy(
+                    "测试",
+                    output_path=out_path,
+                    notify_rainmeter=False,
+                    client=env_client,
+                )
+            self.assertEqual(env_client.models.calls[0]["model"], "gemini-from-env")
+
+            explicit_client = _FakeClient(reply_text="收到。")
+            with mock.patch.dict(os.environ, {"FAIRY_MODEL": "models/gemini-from-env"}, clear=True):
+                backend.ask_fairy(
+                    "测试",
+                    output_path=out_path,
+                    notify_rainmeter=False,
+                    client=explicit_client,
+                    model="models/gemini-explicit",
+                )
+            self.assertEqual(explicit_client.models.calls[0]["model"], "gemini-explicit")
+
+    def test_list_available_models_filters_and_deduplicates(self):
+        entries = [
+            SimpleNamespace(name="models/gemini-3.5-flash-lite", supported_actions=["generateContent", "countTokens"]),
+            SimpleNamespace(name="models/gemini-3.5-flash-lite", supported_actions=["generateContent"]),
+            SimpleNamespace(name="models/text-embedding-004", supported_actions=["embedContent"]),
+            SimpleNamespace(name="models/gemini-3.5-flash", supported_actions=None),
+            SimpleNamespace(name="", supported_actions=["generateContent"]),
+        ]
+        client = _FakeModelListClient(entries)
+        self.assertEqual(
+            backend.list_available_models(client=client),
+            ["gemini-3.5-flash", "gemini-3.5-flash-lite"],
+        )
+
+    def test_cli_list_models_success_and_error(self):
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(backend, "list_available_models", return_value=["gemini-3.5-flash", "gemini-3.5-flash-lite"]),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc = backend.main(["--list-models"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out_buf.getvalue().splitlines(), ["gemini-3.5-flash", "gemini-3.5-flash-lite"])
+
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(backend, "list_available_models", side_effect=RuntimeError("no key")),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc_err = backend.main(["--list-models"])
+        self.assertEqual(rc_err, 1)
+        self.assertIn("no key", err_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
