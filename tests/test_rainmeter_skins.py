@@ -103,43 +103,77 @@ class CoreRingSkinTests(unittest.TestCase):
         variables = section_dict(self.sections, "Variables")
         self.assertEqual(variables.get("@include"), "#@#Variables.inc")
         self.assertEqual(variables.get("IsThinking"), "0")
+        self.assertEqual(variables.get("SpeakTicks"), "0")
 
         for measure in (
-            "MeasureThinkingState",
-            "MeasureNextThinking",
-            "MeasureAngleCW",
-            "MeasureAngleCCW",
-            "MeasureAngleCCWOffset",
-            "MeasurePulseStep",
-            "MeasurePulse",
-            "MeasureGlowAlpha",
+            "MeasureFairyState",
+            "MeasureToggleClick",
+            "MeasureToggleThink",
+            "MeasureSpeakElapsed",
+            "MeasureTime",
+            "MeasureBreath",
+            "MeasureFrameAngle",
+            "MeasureSpeakPhase",
+            "MeasureSpeechEnv",
+            "MeasureVoiceRaw",
+            "MeasureVoiceAmp",
+            "MeasureWave1",
+            "MeasureWave2",
+            "MeasureWave1Alpha",
+            "MeasureWave2Alpha",
+            "MeasureHaloAlpha",
+            "MeasureVoiceInnerAlpha",
+            "MeasureBlinkTick",
+            "MeasureBlinkFrac",
+            "MeasureUpperLidH",
+            "MeasureLowerLidH",
+            "MeasureLowerLidY",
+            "MeasureHighlightAlpha",
+            "MeasureHighlightBloomAlpha",
         ):
             self.assertIn(measure, self.sections, f"Missing measure [{measure}]")
 
-        glow_alpha = section_dict(self.sections, "MeasureGlowAlpha")
-        self.assertIn("Round(", glow_alpha.get("Formula", ""))
+        for alpha_measure in (
+            "MeasureWave1Alpha",
+            "MeasureWave2Alpha",
+            "MeasureHaloAlpha",
+            "MeasureVoiceInnerAlpha",
+            "MeasureHighlightAlpha",
+            "MeasureHighlightBloomAlpha",
+        ):
+            self.assertIn("Round(", section_dict(self.sections, alpha_measure).get("Formula", ""))
 
-        thinking_state = section_dict(self.sections, "MeasureThinkingState")
-        self.assertEqual(thinking_state.get("Formula"), "#IsThinking#")
-        self.assertEqual(thinking_state.get("DynamicVariables"), "1")
-        self.assertIn("IfTrueAction", thinking_state)
-        self.assertIn("IfFalseAction", thinking_state)
+        fairy_state = section_dict(self.sections, "MeasureFairyState")
+        self.assertEqual(fairy_state.get("Formula"), "#IsThinking#")
+        self.assertEqual(fairy_state.get("DynamicVariables"), "1")
+        for cond in ("IfTrueAction", "IfTrueAction2", "IfTrueAction3"):
+            self.assertIn(cond, fairy_state)
 
-        next_thinking = section_dict(self.sections, "MeasureNextThinking")
-        self.assertEqual(next_thinking.get("Formula"), "1 - #IsThinking#")
+        speak_elapsed = section_dict(self.sections, "MeasureSpeakElapsed")
+        self.assertIn("(#IsThinking# = 2) && (#SpeakTicks# > 0)", speak_elapsed.get("Formula", ""))
+        self.assertIn("IfTrueAction", speak_elapsed)
 
-    def test_shape_canvas_geometry_and_status(self):
+    def test_shape_canvas_geometry_and_combine_rules(self):
         canvas = section_dict(self.sections, "MeterFairyCanvas")
         self.assertEqual(canvas.get("Meter"), "Shape")
-        self.assertEqual(canvas.get("Shape"), "Rectangle 0,0,240,240 | Fill Color 0,0,0,1 | StrokeWidth 0")
-        self.assertIn("[MeasureNextThinking]", canvas.get("LeftMouseUpAction", ""))
+        self.assertEqual(canvas.get("Shape"), "Rectangle 0,0,260,280 | Fill Color 0,0,0,1 | StrokeWidth 0")
+        self.assertIn("[MeasureToggleClick]", canvas.get("LeftMouseUpAction", ""))
+        self.assertIn("[MeasureToggleThink]", canvas.get("MiddleMouseUpAction", ""))
+        self.assertIn("CurveTo", canvas.get("StarCorners", ""))
+        self.assertIn("ClosePath 1", canvas.get("StarCorners", ""))
 
         shape_entries = {k: v for k, v in canvas.items() if re.fullmatch(r"Shape\d*", k)}
-        self.assertGreaterEqual(len(shape_entries), 8)
+        self.assertEqual(len(shape_entries), 20)
+
+        combine_shapes = [v for v in shape_entries.values() if v.startswith("Combine ")]
+        self.assertEqual(len(combine_shapes), 3)
+        self.assertTrue(any("| Union " in v for v in combine_shapes))
+        self.assertEqual(sum("| Intersect " in v for v in combine_shapes), 2)
+
         for key, value in shape_entries.items():
-            self.assertFalse(value.startswith("Arc "), f"Unexpected broken Arc primitive in {key}: {value}")
-            if "Rotate" in value:
-                self.assertRegex(value, r"Rotate\s+\[MeasureAngle(?:CW|CCW|CCWOffset)\]$")
+            if value.startswith("Combine "):
+                self.assertNotIn("Fill ", value, f"Rainmeter ignores Fill on Combine line {key}: {value}")
+                self.assertNotIn("StrokeWidth", value, f"Rainmeter ignores StrokeWidth on Combine line {key}: {value}")
 
         status = section_dict(self.sections, "MeterStatusText")
         self.assertEqual(status.get("DynamicVariables"), "1")
@@ -185,8 +219,9 @@ class TerminalSkinTests(unittest.TestCase):
         cmd1 = inp.get("Command1", "")
         cmd2 = inp.get("Command2", "")
         self.assertIn('[!SetVariable UserInput "$UserInput$"]', cmd1)
+        self.assertIn('[!SetVariable SpeakTicks "0" "#FairyRingConfig#"]', cmd1)
         self.assertIn('[!SetVariable IsThinking "1" "#FairyRingConfig#"]', cmd1)
-        self.assertIn('[!UpdateMeasure MeasureThinkingState "#FairyRingConfig#"]', cmd1)
+        self.assertIn('[!UpdateMeasure MeasureFairyState "#FairyRingConfig#"]', cmd1)
         self.assertIn('"#@#fairy_backend.py"', cmd2)
         self.assertIn('"[MeasureInput]"', cmd2)
         self.assertNotIn('"#UserInput#"', cmd2)

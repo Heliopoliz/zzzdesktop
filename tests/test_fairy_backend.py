@@ -167,7 +167,12 @@ class ResolveAndExecuteTests(unittest.TestCase):
 
 
 class AskFairyEndToEndTests(unittest.TestCase):
-    def test_app_launch_writes_output_and_sends_all_three_bangs(self):
+    def test_compute_speak_ticks_clamping(self):
+        self.assertEqual(backend.compute_speak_ticks("短"), 180)
+        self.assertEqual(backend.compute_speak_ticks("a" * 50), 300)
+        self.assertEqual(backend.compute_speak_ticks("a" * 200), 540)
+
+    def test_app_launch_writes_output_and_triggers_speaking_bangs(self):
         fake_client = _FakeClient(reply_text="了解，绳匠。正在打开记事本。[CMD:notepad]")
         launched: list[list[str]] = []
 
@@ -191,17 +196,20 @@ class AskFairyEndToEndTests(unittest.TestCase):
             self.assertNotIn("[CMD:", result)
             self.assertEqual(out_path.read_text(encoding="utf-8"), result)
 
+            expected_ticks = backend.compute_speak_ticks(result)
+            self.assertGreater(expected_ticks, 0)
             exe = r"C:\Program Files\Rainmeter\Rainmeter.exe"
             self.assertEqual(
                 mock_bang.call_args_list,
                 [
-                    mock.call(exe, "!SetVariable", "IsThinking", "0", backend.DEFAULT_RING_CONFIG),
-                    mock.call(exe, "!UpdateMeasure", "MeasureThinkingState", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!SetVariable", "SpeakTicks", str(expected_ticks), backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!SetVariable", "IsThinking", "2", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!UpdateMeasure", "MeasureFairyState", backend.DEFAULT_RING_CONFIG),
                     mock.call(exe, "!CommandMeasure", "MeasureFairyReply", "Update", backend.DEFAULT_TERMINAL_CONFIG),
                 ],
             )
 
-    def test_metrics_tag_appends_sys_line_and_resets_state(self):
+    def test_metrics_tag_appends_sys_line_and_triggers_speaking(self):
         fake_client = _FakeClient(reply_text="正在读取终端硬件状态。[CMD:SYSINFO]")
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / "fairy_output.txt"
@@ -219,6 +227,7 @@ class AskFairyEndToEndTests(unittest.TestCase):
             self.assertNotIn("[CMD:", result)
             self.assertEqual(out_path.read_text(encoding="utf-8"), result)
             mock_notify.assert_called_once()
+            self.assertGreater(mock_notify.call_args.kwargs["speak_ticks"], 0)
 
     def test_missing_api_key_writes_warning_and_resets_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +246,7 @@ class AskFairyEndToEndTests(unittest.TestCase):
             self.assertIn("GEMINI_API_KEY", result)
             self.assertEqual(out_path.read_text(encoding="utf-8"), result)
             mock_notify.assert_called_once()
+            self.assertEqual(mock_notify.call_args.kwargs["speak_ticks"], 0)
 
     def test_gemini_exception_writes_warning_and_resets_state(self):
         fake_client = _FakeClient(exc=RuntimeError("network timeout"))
@@ -254,6 +264,7 @@ class AskFairyEndToEndTests(unittest.TestCase):
             self.assertIn("network timeout", result)
             self.assertEqual(out_path.read_text(encoding="utf-8"), result)
             mock_notify.assert_called_once()
+            self.assertEqual(mock_notify.call_args.kwargs["speak_ticks"], 0)
 
     def test_empty_query_skips_gemini_and_resets_state(self):
         fake_client = _FakeClient(reply_text="should not run")
@@ -271,6 +282,26 @@ class AskFairyEndToEndTests(unittest.TestCase):
             self.assertTrue(result.startswith("[警告]"))
             self.assertEqual(out_path.read_text(encoding="utf-8"), result)
             mock_notify.assert_called_once()
+            self.assertEqual(mock_notify.call_args.kwargs["speak_ticks"], 0)
+
+    def test_notify_rainmeter_done_zero_ticks_resets_to_standby(self):
+        with mock.patch.object(backend, "send_rainmeter_bang", return_value=True) as mock_bang:
+            backend.notify_rainmeter_done(
+                r"C:\Program Files\Rainmeter\Rainmeter.exe",
+                backend.DEFAULT_RING_CONFIG,
+                backend.DEFAULT_TERMINAL_CONFIG,
+                speak_ticks=0,
+            )
+        exe = r"C:\Program Files\Rainmeter\Rainmeter.exe"
+        self.assertEqual(
+            mock_bang.call_args_list,
+            [
+                mock.call(exe, "!SetVariable", "SpeakTicks", "0", backend.DEFAULT_RING_CONFIG),
+                mock.call(exe, "!SetVariable", "IsThinking", "0", backend.DEFAULT_RING_CONFIG),
+                mock.call(exe, "!UpdateMeasure", "MeasureFairyState", backend.DEFAULT_RING_CONFIG),
+                mock.call(exe, "!CommandMeasure", "MeasureFairyReply", "Update", backend.DEFAULT_TERMINAL_CONFIG),
+            ],
+        )
 
     def test_cli_check_metrics(self):
         buf = io.StringIO()

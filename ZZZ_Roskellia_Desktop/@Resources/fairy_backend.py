@@ -260,19 +260,37 @@ def send_rainmeter_bang(rainmeter_exe: str | None, *args: str) -> bool:
         return False
 
 
+def compute_speak_ticks(
+    text: str,
+    fps: int = 60,
+    min_seconds: float = 3.0,
+    max_seconds: float = 9.0,
+) -> int:
+    """Compute how many animation frames Fairy should animate in Speaking state."""
+    duration = max(min_seconds, min(max_seconds, len(text.strip()) * 0.10))
+    return int(round(duration * fps))
+
+
 def notify_rainmeter_done(
     rainmeter_exe: str | None,
     ring_config: str | None,
     terminal_config: str | None,
+    *,
+    speak_ticks: int = 0,
 ) -> None:
-    """Reset Fairy ring state to Standby and trigger WebParser refresh."""
+    """Transition Fairy Eye to Speaking (for speak_ticks > 0) or Standby, and refresh WebParser."""
     exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
     if not exe:
         return
 
     if ring_config:
-        send_rainmeter_bang(exe, "!SetVariable", "IsThinking", "0", ring_config)
-        send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureThinkingState", ring_config)
+        if speak_ticks > 0:
+            send_rainmeter_bang(exe, "!SetVariable", "SpeakTicks", str(speak_ticks), ring_config)
+            send_rainmeter_bang(exe, "!SetVariable", "IsThinking", "2", ring_config)
+        else:
+            send_rainmeter_bang(exe, "!SetVariable", "SpeakTicks", "0", ring_config)
+            send_rainmeter_bang(exe, "!SetVariable", "IsThinking", "0", ring_config)
+        send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureFairyState", ring_config)
     if terminal_config:
         send_rainmeter_bang(exe, "!CommandMeasure", "MeasureFairyReply", "Update", terminal_config)
 
@@ -763,6 +781,7 @@ def ask_fairy(
     target_output = Path(output_path) if output_path is not None else DEFAULT_OUTPUT_PATH
     query = user_input.strip()
     result_text = ""
+    succeeded = False
 
     try:
         if not query:
@@ -791,6 +810,7 @@ def ask_fairy(
                     custom_apps=custom_apps,
                     launcher=launcher,
                 )
+                succeeded = True
     except ImportError as exc:
         result_text = f"[警告] 缺少依赖 google-genai，请先安装依赖：{exc}"
     except Exception as exc:
@@ -799,7 +819,13 @@ def ask_fairy(
         if result_text:
             atomic_write_text(target_output, result_text)
         if notify_rainmeter:
-            notify_rainmeter_done(rainmeter_exe, ring_config, terminal_config)
+            speak_ticks = compute_speak_ticks(result_text) if succeeded else 0
+            notify_rainmeter_done(
+                rainmeter_exe,
+                ring_config,
+                terminal_config,
+                speak_ticks=speak_ticks,
+            )
 
     return result_text
 

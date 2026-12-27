@@ -51,17 +51,22 @@ ZZZ_Roskellia_Desktop/
    - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
    - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
 
-## Cross-Skin State Linking (`IsThinking`)
+## Cross-Skin State Linking (`IsThinking` / Fairy Eye States)
 
+The eye widget (`Fairy_Core_Ring.ini`) renders Zenless Zone Zero's electric-blue Fairy H.D.D. Eye with 3 states:
+- **`0` — Standby:** Slow-rotating 4-point star frame, gentle breathing halo, drifting catchlight, and periodic blinking.
+- **`1` — Thinking:** Half-closed upper eyelid, faster frame rotation, and amber status text while waiting for Gemini.
+- **`2` — Speaking:** Wide-open eye pulsing on a multi-harmonic speech cadence with dual staggered expanding cyan sonic ripples.
+
+Flow when submitting a prompt:
 1. Clicking the input bar in `Fairy_Terminal.ini` triggers `MeasureInput` (`ExecuteBatch 1-2`).
-2. `Command1` updates `#UserInput#`, sets `IsThinking=1` on `CoreRing` via `!SetVariable`, and triggers `!UpdateMeasure MeasureThinkingState` so the core ring shifts to Glitch Magenta (`255,45,85`) and speeds up rotation.
+2. `Command1` updates `#UserInput#`, resets `SpeakTicks=0`, sets `IsThinking=1` on `CoreRing` via `!SetVariable`, and triggers `!UpdateMeasure MeasureFairyState`.
 3. `Command2` runs `fairy_backend.py` passing `--rainmeter-exe`, `--ring-config`, `--terminal-config`, and `[MeasureInput]` (section variable so Rainmeter supplies the newly entered text instead of expanding `#UserInput#` early).
-4. Once `fairy_backend.py` finishes (including on empty prompts or API errors), its `finally` block writes `fairy_output.txt` atomically and sends:
-   - `!SetVariable IsThinking 0 <ring-config>`
-   - `!UpdateMeasure MeasureThinkingState <ring-config>`
-   - `!CommandMeasure MeasureFairyReply Update <terminal-config>`
+4. Once `fairy_backend.py` finishes, its `finally` block writes `fairy_output.txt` atomically and signals Rainmeter:
+   - **On success:** sets `SpeakTicks` (3–9s scaled to reply length), sets `IsThinking=2` (Speaking), triggers `!UpdateMeasure MeasureFairyState`, and refreshes `MeasureFairyReply` on the terminal. The eye automatically returns to Standby when `SpeakTicks` elapses.
+   - **On empty input / error:** resets `SpeakTicks=0`, `IsThinking=0`, triggers `MeasureFairyState`, and refreshes `MeasureFairyReply`.
 
-Clicking the ring directly toggles `IsThinking` between Standby and Thinking for previewing.
+**Manual previews:** Left-click the eye to toggle Standby ↔ Speaking, middle-click to toggle Standby ↔ Thinking, or right-click to pick any state from the context menu.
 
 ## Safe `[CMD:...]` Command Parser
 

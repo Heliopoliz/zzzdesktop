@@ -39,3 +39,16 @@ FairyTerminalConfig=#ROOTCONFIG#\04_Fairy_Terminal\Terminal
 
 ; --- Python Runtime ---
 PythonExe=pythonw.exe
+
+; --- Authentic Fairy H.D.D. Eye Palette (RGB triples) ---
+FairyHaloBlue=10,145,255
+FairyCobaltCore=24,104,255
+FairyCobaltEdge=8,50,235
+FairyRimWhite=238,248,255
+FairyMidnight=5,17,102
+FairyScleraWhite=246,250,255
+FairyIrisBlue=68,154,248
+FairyIrisSpeak=86,196,255
+FairyPupilBlue=3,28,110
+FairyWaveCyan=90,205,255
+
