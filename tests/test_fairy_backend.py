@@ -878,5 +878,150 @@ class ModelConfigurationTests(unittest.TestCase):
         self.assertIn("no key", err_buf.getvalue())
 
 
+class DiagnosticsAndFailoverTests(unittest.TestCase):
+    def test_configure_stdio_utf8_reconfigures_and_tolerates_missing_method(self):
+        stdout_calls: list[dict] = []
+        stderr_calls: list[dict] = []
+
+        class _Reconfigurable:
+            def __init__(self, sink: list[dict]):
+                self._sink = sink
+
+            def reconfigure(self, **kwargs):
+                self._sink.append(kwargs)
+
+        with (
+            mock.patch.object(sys, "stdout", _Reconfigurable(stdout_calls)),
+            mock.patch.object(sys, "stderr", _Reconfigurable(stderr_calls)),
+        ):
+            backend._configure_stdio_utf8()
+
+        self.assertEqual(stdout_calls, [{"encoding": "utf-8", "errors": "replace"}])
+        self.assertEqual(stderr_calls, [{"encoding": "utf-8", "errors": "replace"}])
+
+        with (
+            mock.patch.object(sys, "stdout", object()),
+            mock.patch.object(sys, "stderr", None),
+        ):
+            backend._configure_stdio_utf8()
+
+    def test_get_genai_client_sets_fast_fail_http_options_and_env_timeout(self):
+        captured: list[dict] = []
+
+        class _FakeHttpRetryOptions:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class _FakeHttpOptions:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class _FakeGenaiClient:
+            def __init__(self, **kwargs):
+                captured.append(kwargs)
+
+        fake_types = SimpleNamespace(
+            HttpRetryOptions=_FakeHttpRetryOptions,
+            HttpOptions=_FakeHttpOptions,
+        )
+        fake_genai = SimpleNamespace(Client=_FakeGenaiClient, types=fake_types)
+        fake_google = SimpleNamespace(genai=fake_genai)
+
+        with (
+            mock.patch.dict(os.environ, {"FAIRY_HTTP_TIMEOUT_MS": "12345"}, clear=True),
+            mock.patch.dict(
+                sys.modules,
+                {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types},
+            ),
+        ):
+            backend._get_genai_client("test-key", fast_fail=True)
+
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0]["api_key"], "test-key")
+        http_opts = captured[0]["http_options"]
+        self.assertEqual(http_opts.kwargs["timeout"], 12345)
+        self.assertEqual(http_opts.kwargs["retry_options"].kwargs, {"attempts": 1})
+
+        with (
+            mock.patch.dict(os.environ, {"FAIRY_HTTP_TIMEOUT_MS": "500"}, clear=True),
+            mock.patch.dict(
+                sys.modules,
+                {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types},
+            ),
+        ):
+            backend._get_genai_client("test-key-2", fast_fail=True)
+
+        self.assertEqual(captured[1]["http_options"].kwargs["timeout"], backend.DEFAULT_HTTP_TIMEOUT_MS)
+
+    def test_is_retryable_model_error_handles_timeouts(self):
+        self.assertTrue(backend._is_retryable_model_error(TimeoutError("read timed out")))
+        self.assertTrue(backend._is_retryable_model_error(RuntimeError("DEADLINE_EXCEEDED")))
+        self.assertFalse(backend._is_retryable_model_error(RuntimeError("network timeout")))
+
+    def test_ask_fairy_verbose_logs_fallback_timing_and_tokens(self):
+        class _UsageModels:
+            def __init__(self):
+                self.calls: list[dict] = []
+
+            def generate_content(self, **kwargs):
+                self.calls.append(kwargs)
+                if kwargs["model"] == "gemini-4-hydrogen":
+                    raise RuntimeError("503 UNAVAILABLE")
+                return SimpleNamespace(
+                    text="链路已切换，绳匠。",
+                    usage_metadata=SimpleNamespace(thoughts_token_count=42, candidates_token_count=12),
+                )
+
+        usage_client = SimpleNamespace(models=_UsageModels())
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            err_buf = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                backend.ask_fairy(
+                    "你好",
+                    output_path=out_path,
+                    notify_rainmeter=False,
+                    client=usage_client,
+                    tts_enabled=False,
+                    speech_token_path=token_path,
+                    verbose=True,
+                )
+
+            stderr_text = err_buf.getvalue()
+            self.assertIn("[fairy] chain=", stderr_text)
+            self.assertIn("[fairy] fallback model=gemini-4-hydrogen", stderr_text)
+            self.assertIn("503 UNAVAILABLE", stderr_text)
+            self.assertIn("[fairy] ok model=gemini-3.5-flash-lite", stderr_text)
+            self.assertIn("thoughts_tokens=42", stderr_text)
+            self.assertIn("output_tokens=12", stderr_text)
+
+            quiet_err = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                contextlib.redirect_stderr(quiet_err),
+            ):
+                backend.ask_fairy(
+                    "你好",
+                    output_path=out_path,
+                    notify_rainmeter=False,
+                    client=usage_client,
+                    tts_enabled=False,
+                    speech_token_path=token_path,
+                    verbose=False,
+                )
+            self.assertEqual(quiet_err.getvalue(), "")
+
+    def test_cli_verbose_flag_forwards_to_ask_fairy(self):
+        for flag in ("-v", "--verbose"):
+            with mock.patch.object(backend, "ask_fairy", return_value="OK") as mock_ask:
+                rc = backend.main(["--no-rainmeter", flag, "你好"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(mock_ask.call_args.kwargs["verbose"])
+
+
 if __name__ == "__main__":
     unittest.main()

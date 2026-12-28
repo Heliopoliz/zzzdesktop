@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ DEFAULT_APPS_CONFIG_PATH = SCRIPT_DIR / "fairy_apps.json"
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-3.5-flash-lite")
 DEFAULT_THINKING_LEVEL = "low"
+DEFAULT_HTTP_TIMEOUT_MS = 20000
 VALID_THINKING_LEVELS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
 RETRYABLE_HTTP_CODE_PATTERN = re.compile(r"\b(?:429|503|504)\b")
 DEFAULT_RING_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing"
@@ -990,8 +992,78 @@ def process_fairy_reply(
     return "\n".join(parts) if parts else "[FAIRY] 指令已执行。"
 
 
-def _get_genai_client(api_key: str) -> Any:
+def _configure_stdio_utf8() -> None:
+    """Reconfigure stdout/stderr to UTF-8 so redirected Windows shells never crash on CJK text."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+def resolve_http_timeout_ms() -> int:
+    """Resolve per-request Gemini HTTP timeout (ms) from FAIRY_HTTP_TIMEOUT_MS or default."""
+    raw = os.environ.get("FAIRY_HTTP_TIMEOUT_MS", "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed >= 1000:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_HTTP_TIMEOUT_MS
+
+
+def _get_genai_sdk_version() -> str:
+    try:
+        return importlib.metadata.version("google-genai")
+    except Exception:
+        return "not-installed"
+
+
+def _log_verbose(enabled: bool, message: str) -> None:
+    if enabled:
+        print(f"[fairy] {message}", file=sys.stderr, flush=True)
+
+
+def _get_genai_client(
+    api_key: str,
+    *,
+    fast_fail: bool = True,
+    timeout_ms: int | None = None,
+) -> Any:
     from google import genai
+
+    resolved_timeout = resolve_http_timeout_ms() if timeout_ms is None else timeout_ms
+    if fast_fail:
+        try:
+            from google.genai import types
+        except ImportError:
+            types = None
+
+        if types is not None and hasattr(types, "HttpOptions"):
+            retry_opts = None
+            if hasattr(types, "HttpRetryOptions"):
+                try:
+                    retry_opts = types.HttpRetryOptions(attempts=1)
+                except (TypeError, ValueError):
+                    retry_opts = None
+
+            http_opts = None
+            try:
+                if retry_opts is not None:
+                    http_opts = types.HttpOptions(timeout=resolved_timeout, retry_options=retry_opts)
+                else:
+                    http_opts = types.HttpOptions(timeout=resolved_timeout)
+            except (TypeError, ValueError):
+                http_opts = None
+
+            if http_opts is not None:
+                try:
+                    return genai.Client(api_key=api_key, http_options=http_opts)
+                except (TypeError, ValueError):
+                    pass
 
     return genai.Client(api_key=api_key)
 
@@ -1050,6 +1122,7 @@ def _build_generate_config(
     *,
     model: str = DEFAULT_MODEL,
     thinking_level: str | None = DEFAULT_THINKING_LEVEL,
+    debug_sink: list[str] | None = None,
 ) -> Any:
     kwargs: dict[str, Any] = {"system_instruction": system_instruction}
     if temperature is not None and not _is_gemini_4_model(model):
@@ -1068,8 +1141,15 @@ def _build_generate_config(
             )
             try:
                 kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=level_val)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as first_exc:
+                last_exc: Exception = first_exc
+                if level_val != effective_level:
+                    try:
+                        kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=effective_level)
+                    except (TypeError, ValueError) as second_exc:
+                        last_exc = second_exc
+                if "thinking_config" not in kwargs and debug_sink is not None:
+                    debug_sink.append(f"thinking_config skipped ({type(last_exc).__name__}: {last_exc})")
         return types.GenerateContentConfig(**kwargs)
     except ImportError:
         if effective_level is not None:
@@ -1122,7 +1202,15 @@ def resolve_model_chain(
 
 
 def _is_retryable_model_error(exc: Exception) -> bool:
-    """Return True for transient capacity or rate-limit errors where fallback makes sense."""
+    """Return True for transient capacity, rate-limit, or timeout errors where fallback makes sense."""
+    if isinstance(exc, TimeoutError) or type(exc).__name__ in (
+        "TimeoutException",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+    ):
+        return True
     code = getattr(exc, "code", None)
     status_code = getattr(exc, "status_code", None)
     if code in (429, 503, 504) or status_code in (429, 503, 504):
@@ -1139,6 +1227,7 @@ def _is_retryable_model_error(exc: Exception) -> bool:
         for needle in (
             "unavailable",
             "resource_exhausted",
+            "deadline_exceeded",
             "high demand",
             "overloaded",
             "rate limit",
@@ -1191,6 +1280,7 @@ def ask_fairy(
     speech_token_path: Path | None = None,
     tts_synthesizer: Callable[..., bool] | None = None,
     audio_player: Callable[..., bool] | None = None,
+    verbose: bool = False,
 ) -> str:
     """Query Gemini as Fairy, handle safe [CMD:...] tags, write output, speak, and sync UI state."""
     target_output = Path(output_path) if output_path is not None else DEFAULT_OUTPUT_PATH
@@ -1209,28 +1299,51 @@ def ask_fairy(
                 api_key = os.environ.get("GEMINI_API_KEY", "").strip()
                 if not api_key:
                     raise RuntimeError("未检测到环境变量 GEMINI_API_KEY")
-                active_client = _get_genai_client(api_key)
+                active_client = _get_genai_client(api_key, fast_fail=True)
 
             model_chain = resolve_model_chain(model, fallback_models=fallback_models)
             resolved_thinking_level = resolve_thinking_level(thinking_level)
+            _log_verbose(
+                verbose,
+                f"chain={model_chain} thinking={resolved_thinking_level or 'default'} "
+                f"timeout_ms={resolve_http_timeout_ms()} sdk={_get_genai_sdk_version()}",
+            )
             response = None
             for idx, active_model in enumerate(model_chain):
+                cfg_notes: list[str] = []
+                effective_level = _effective_thinking_level(active_model, resolved_thinking_level)
                 config = _build_generate_config(
                     FAIRY_PERSONA,
                     temperature=0.7,
                     model=active_model,
                     thinking_level=resolved_thinking_level,
+                    debug_sink=cfg_notes,
                 )
+                for note in cfg_notes:
+                    _log_verbose(verbose, note)
+                started = time.monotonic()
                 try:
                     response = active_client.models.generate_content(
                         model=active_model,
                         contents=query,
                         config=config,
                     )
+                    elapsed = time.monotonic() - started
+                    usage = getattr(response, "usage_metadata", None)
+                    thoughts_tokens = getattr(usage, "thoughts_token_count", None)
+                    output_tokens = getattr(usage, "candidates_token_count", None)
+                    _log_verbose(
+                        verbose,
+                        f"ok model={active_model} effective_thinking={effective_level or 'default'} "
+                        f"elapsed={elapsed:.2f}s thoughts_tokens={thoughts_tokens} output_tokens={output_tokens}",
+                    )
                     break
                 except Exception as exc:
+                    elapsed = time.monotonic() - started
                     if idx + 1 < len(model_chain) and _is_retryable_model_error(exc):
+                        _log_verbose(verbose, f"fallback model={active_model} elapsed={elapsed:.2f}s error={exc}")
                         continue
+                    _log_verbose(verbose, f"fail model={active_model} elapsed={elapsed:.2f}s error={exc}")
                     raise
 
             raw_text = getattr(response, "text", None)
@@ -1300,11 +1413,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--speak", metavar="TEXT", default=None, help="Synthesize and speak TEXT with edge-tts and exit")
     parser.add_argument("--no-rainmeter", action="store_true", help="Disable sending Rainmeter bangs")
     parser.add_argument("--check-metrics", metavar="KIND", default=None, help="Print local hardware metrics (SYSINFO/CPU/RAM/GPU/DISK/BATTERY) and exit")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Print model selection, timing, and thinking-token diagnostics to stderr")
     parser.add_argument("query", nargs="*", help="Prompt text for Fairy")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio_utf8()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
@@ -1365,6 +1480,7 @@ def main(argv: list[str] | None = None) -> int:
         tts_voice=args.tts_voice,
         tts_rate=args.tts_rate,
         tts_pitch=args.tts_pitch,
+        verbose=args.verbose,
     )
     if args.no_rainmeter:
         print(output)
