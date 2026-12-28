@@ -160,8 +160,11 @@ class CoreRingSkinTests(unittest.TestCase):
         fairy_state = section_dict(self.sections, "MeasureFairyState")
         self.assertEqual(fairy_state.get("Formula"), "#IsThinking#")
         self.assertEqual(fairy_state.get("DynamicVariables"), "1")
+        self.assertNotIn("StatusText", variables)
         for cond in ("IfTrueAction", "IfTrueAction2", "IfTrueAction3"):
             self.assertIn(cond, fairy_state)
+            self.assertNotIn("MeterStatusText", fairy_state[cond])
+            self.assertNotIn("StatusText", fairy_state[cond])
 
         speak_elapsed = section_dict(self.sections, "MeasureSpeakElapsed")
         self.assertIn("(#IsThinking# = 2) && (#SpeakTicks# > 0)", speak_elapsed.get("Formula", ""))
@@ -170,7 +173,7 @@ class CoreRingSkinTests(unittest.TestCase):
     def test_shape_canvas_geometry_and_combine_rules(self):
         canvas = section_dict(self.sections, "MeterFairyCanvas")
         self.assertEqual(canvas.get("Meter"), "Shape")
-        self.assertEqual(canvas.get("Shape"), "Rectangle 0,0,260,280 | Fill Color 0,0,0,1 | StrokeWidth 0")
+        self.assertEqual(canvas.get("Shape"), "Rectangle 0,0,260,250 | Fill Color 0,0,0,1 | StrokeWidth 0")
         self.assertIn("[MeasureToggleClick]", canvas.get("LeftMouseUpAction", ""))
         self.assertIn("[MeasureToggleThink]", canvas.get("MiddleMouseUpAction", ""))
 
@@ -192,10 +195,7 @@ class CoreRingSkinTests(unittest.TestCase):
                 self.assertNotIn("Fill ", value, f"Rainmeter ignores Fill on Combine line {key}: {value}")
                 self.assertNotIn("StrokeWidth", value, f"Rainmeter ignores StrokeWidth on Combine line {key}: {value}")
 
-        status = section_dict(self.sections, "MeterStatusText")
-        self.assertEqual(status.get("DynamicVariables"), "1")
-        self.assertEqual(status.get("Text"), "#StatusText#")
-        self.assertEqual(status.get("StringEffect"), "Shadow")
+        self.assertNotIn("MeterStatusText", self.sections)
 
 
 class TerminalSkinTests(unittest.TestCase):
