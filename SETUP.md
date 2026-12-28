@@ -1,0 +1,260 @@
+# Windows Setup Guide — ZZZ Roskellia Desktop & "Fairy" AI Assistant
+
+> **Checkpoint 1** — Covers the interactive **Fairy H.D.D. Eye** (`CoreRing`), **Fairy Terminal** (`Terminal`), Gemini AI backend with automatic failover, `edge-tts` voice output, and safe local `[CMD:...]` actions.
+
+Follow the steps below in **PowerShell** to get up and running in about 5 minutes.
+
+---
+
+## Prerequisites
+
+| Requirement | Notes |
+| :--- | :--- |
+| **Windows 10 / 11** | Native Direct2D rendering and Windows MCI (`winmm.dll`) audio playback. |
+| **Rainmeter 4.5+** | Download from [rainmeter.net](https://www.rainmeter.net/) (Standard or Portable install). |
+| **Python 3.10+** | Install from [python.org](https://www.python.org/downloads/windows/) and check **"Add python.exe to PATH"**. |
+| **Gemini API Key** | Create a free key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no credit card required). |
+| **Git** *(recommended)* | Makes pulling future updates a single command (`git pull`). You can also download a ZIP instead. |
+
+Quick check in PowerShell:
+
+```powershell
+python --version
+where.exe pythonw
+```
+
+Both commands should succeed and print paths. If `pythonw` is not found, re-run the Python installer and enable **Add Python to PATH** (or see `PythonExe` in [Troubleshooting](#troubleshooting)).
+
+---
+
+## Step 1 — Get the Project
+
+### Option A: Clone with Git (Recommended)
+
+```powershell
+git clone https://github.com/Heliopoliz/zzzdesktop.git
+cd zzzdesktop
+```
+
+### Option B: Download ZIP (No Git Needed)
+
+1. Open [github.com/Heliopoliz/zzzdesktop](https://github.com/Heliopoliz/zzzdesktop).
+2. Click **Code → Download ZIP** and extract it to a permanent folder (for example, `D:\zzzdesktop`).
+3. Open PowerShell inside the extracted folder (the one containing `README.md`, `requirements.txt`, and `ZZZ_Roskellia_Desktop\`).
+
+---
+
+## Step 2 — Install Python Dependencies
+
+From the project root folder:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+This installs:
+- `google-genai` — Official Gemini API SDK.
+- `psutil` — Local CPU/RAM/Disk/Battery metrics for `[CMD:SYSINFO]`.
+- `edge-tts` — Free neural TTS voice output (requires internet; no `ffmpeg` needed).
+
+> **Using a virtual environment or custom Python install?**  
+> Open `ZZZ_Roskellia_Desktop\@Resources\Variables.inc` and set `PythonExe=` to the full path of that environment's `pythonw.exe` (for example, `PythonExe=D:\zzzdesktop\.venv\Scripts\pythonw.exe`).
+
+---
+
+## Step 3 — Set Your Gemini API Key
+
+Save your key as a Windows **User** environment variable:
+
+```powershell
+setx GEMINI_API_KEY "YOUR_API_KEY_HERE"
+```
+
+> **Important (`setx` gotcha):** `setx` does **not** update the PowerShell window you already have open, and already-running apps will not see it until restarted.
+> - To load it into your **current** PowerShell session immediately:
+>   ```powershell
+>   $env:GEMINI_API_KEY = [Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "User")
+>   ```
+> - After changing any environment variable with `setx`, **fully exit Rainmeter** (right-click the system tray droplet → **Exit**) and launch it again.
+
+---
+
+## Step 4 — Smoke-Test the Backend (Before Loading Rainmeter)
+
+Testing from PowerShell first makes it obvious if a key, dependency, or network setting needs attention.
+
+### 4a. Offline hardware metrics
+
+```powershell
+python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --check-metrics SYSINFO
+```
+
+Expected output starts with `[SYS] CPU: ... | RAM: ... | DISK: ...`.
+
+### 4b. Neural voice output (`edge-tts`)
+
+```powershell
+python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --speak "神经连接已建立，欢迎回来，绳匠。"
+```
+
+You should hear Fairy speak the line aloud using `zh-CN-XiaoxiaoNeural`.
+
+### 4c. Live Gemini AI + timing diagnostics
+
+```powershell
+python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose "你好，汇报当前状态"
+```
+
+- Default model: `gemini-4-hydrogen` with `thinking_level=low` (tuned for snappy replies).
+- Automatic fast failover: if the primary model returns `503`, `429`, `504`, or exceeds `20s`, Fairy switches immediately to `gemini-3.5-flash-lite` instead of stalling on multi-attempt retries.
+- `--verbose` prints `[fairy]` diagnostics (SDK version, model chain, per-attempt latency, `thoughts_tokens`, `output_tokens`) to `stderr`.
+- To list every model your API key can access:
+  ```powershell
+  python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --list-models
+  ```
+
+---
+
+## Step 5 — Install the Skins into Rainmeter
+
+Run this from the project root folder (`zzzdesktop`). Using `[Environment]::GetFolderPath("MyDocuments")` handles both normal `Documents` folders and **OneDrive-redirected** `Documents` folders automatically.
+
+### Option A: Directory Junction Link (Recommended for Git Users)
+
+This links Rainmeter directly to your repo so future `git pull` updates apply on the next Rainmeter refresh — no copying needed:
+
+```powershell
+$docsDir  = [Environment]::GetFolderPath("MyDocuments")
+$skinsDir = Join-Path $docsDir "Rainmeter\Skins"
+$target   = Join-Path $skinsDir "ZZZ_Roskellia_Desktop"
+$source   = (Resolve-Path ".\ZZZ_Roskellia_Desktop").Path
+
+New-Item -ItemType Directory -Force -Path $skinsDir | Out-Null
+cmd /c mklink /J "$target" "$source"
+```
+
+### Option B: Standalone Copy (Best for ZIP Downloads)
+
+```powershell
+$docsDir  = [Environment]::GetFolderPath("MyDocuments")
+$skinsDir = Join-Path $docsDir "Rainmeter\Skins"
+$target   = Join-Path $skinsDir "ZZZ_Roskellia_Desktop"
+
+New-Item -ItemType Directory -Force -Path $skinsDir | Out-Null
+Copy-Item -Recurse -Force ".\ZZZ_Roskellia_Desktop" "$target"
+```
+
+> **Portable Rainmeter install?**  
+> Replace `$skinsDir` with the `Skins` folder inside your Rainmeter directory (for example, `$skinsDir = "C:\Tools\Rainmeter\Skins"`).
+
+---
+
+## Step 6 — *(Optional)* Add Custom Fonts
+
+The suite looks sharpest with geometric/futuristic fonts. Drop any `.ttf` or `.otf` files into:
+
+```text
+ZZZ_Roskellia_Desktop\@Resources\Fonts\
+```
+
+Recommended fonts:
+- **Orbitron** (display headers & faction labels)
+- **Rajdhani** (geometric UI labels)
+- **Source Han Sans SC** (Chinese typography)
+
+Rainmeter loads fonts in `@Resources\Fonts\` automatically when the skin loads — no system-wide font installation required. If you skip this step, Windows falls back cleanly to **Consolas** and **Microsoft YaHei UI**.
+
+---
+
+## Step 7 — Load and Test Both Skins in Rainmeter
+
+1. **Restart Rainmeter** (if it was already running before `setx GEMINI_API_KEY`).
+2. Right-click the Rainmeter droplet icon in the system tray → **Refresh all**.
+3. Click **Manage** in the tray menu and load **both** configs:
+   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
+   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
+4. Drag the **Fairy Eye** and **Terminal** anywhere on your desktop.
+
+> **Why are they in separate subfolders (`CoreRing/` and `Terminal/`)?**  
+> Rainmeter only allows one active `.ini` file per config folder. Keeping them in sibling folders lets both stay loaded at the same time while sharing `@Resources\`.
+
+### Quick Interactive Checks
+- **Preview Eye animations manually:**
+  - **Left-click** the eye: toggle **Standby ↔ Speaking** (outward radial wave)
+  - **Middle-click** the eye: toggle **Standby ↔ Thinking** (half-closed lid)
+  - **Right-click** the eye: pick any state from the context menu
+- **Test live AI + voice + safe commands** by clicking the green `> 在此输入指令...` bar in the Terminal and pressing **Enter**:
+  - `你好，介绍一下你自己` — Text appears immediately, Fairy speaks aloud while the eye waves in **Speaking** mode, then returns to **Standby** when audio finishes.
+  - `帮我看看系统状态` — Appends live `[SYS]` CPU/RAM/Disk metrics (not read aloud).
+  - `打开记事本` — Launches Notepad safely via allowlist (`shell=False`) and appends `[EXEC] 已启动: notepad`.
+
+---
+
+## Step 8 — Configuration & Customization Cheat Sheet
+
+All settings are optional. Set them with `setx` and **restart Rainmeter** afterward:
+
+| Environment Variable | Default | Purpose / Examples |
+| :--- | :--- | :--- |
+| `GEMINI_API_KEY` | *(required)* | Your Google AI Studio API key. |
+| `FAIRY_MODEL` | `gemini-4-hydrogen` | Primary Gemini model ID (e.g., `gemini-helium` or `gemini-3.5-flash-lite`). |
+| `FAIRY_FALLBACK_MODELS` | `gemini-4-hydrogen,gemini-3.5-flash-lite` | Comma-separated fallback models on `429`/`503`/`504`/timeout. Set to `none` to disable. |
+| `FAIRY_THINKING_LEVEL` | `low` | `minimal`, `low`, `medium`, `high`, `xhigh`, or `default` (auto-clamped per model). |
+| `FAIRY_HTTP_TIMEOUT_MS` | `20000` | Per-model HTTP timeout in milliseconds (minimum `1000`). |
+| `FAIRY_TTS` | `edge` (enabled) | Set to `off` (or `0`, `false`, `no`, `none`, `disabled`) to mute voice output globally. |
+| `FAIRY_TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | Any `edge-tts` voice (e.g., `zh-CN-XiaoyiNeural`, `en-US-AriaNeural`). |
+| `FAIRY_TTS_RATE` | `+6%` | Speech speed adjustment (e.g., `+0%`, `+12%`, `-5%`). |
+| `FAIRY_TTS_PITCH` | `+2Hz` | Speech pitch adjustment (e.g., `+0Hz`, `+4Hz`, `-2Hz`). |
+
+**Example — try `gemini-helium` first with automatic Hydrogen → Flash-Lite fallback:**
+
+```powershell
+setx FAIRY_MODEL "gemini-helium"
+```
+
+**To clear a previously set user variable and revert to the default:**
+
+```powershell
+[Environment]::SetEnvironmentVariable("FAIRY_MODEL", $null, "User")
+```
+
+### Add Custom Launchable Apps
+
+Edit `ZZZ_Roskellia_Desktop\@Resources\fairy_apps.json` (commands run with `shell=False`; unsafe characters are rejected):
+
+```json
+{
+  "apps": {
+    "zzz": ["C:\\Program Files\\HoYoPlay\\launcher.exe"]
+  }
+}
+```
+
+Then ask Fairy: `打开 zzz`.
+
+---
+
+## Step 9 — Updating
+
+If you installed via Git + Junction Link (Option A):
+
+```powershell
+git pull
+python -m pip install -r requirements.txt
+```
+
+Then right-click Rainmeter's tray icon → **Refresh all**.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause & Fix |
+| :--- | :--- |
+| `[警告] 未检测到环境变量 GEMINI_API_KEY` | `setx` does not update already-open terminals or running Rainmeter. Reload in PowerShell with `$env:GEMINI_API_KEY = [Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "User")`, and fully **Exit → reopen Rainmeter**. |
+| `The system cannot find the path specified.` on `mklink /J` | Your `Documents` folder is redirected by OneDrive or `Rainmeter\Skins` doesn't exist yet. Use the exact Option A PowerShell block above (`GetFolderPath("MyDocuments")` + `New-Item -Force`). |
+| `503 UNAVAILABLE` / high demand or slow replies | New free-tier Gemini models (`gemini-helium`, `gemini-3.8-flash`) spike under load. Keep the default `gemini-4-hydrogen` (`thinking_level=low`) with fallback to `gemini-3.5-flash-lite`. Run with `--verbose` to check per-model latency and `thoughts_tokens`. Also avoid clicking inside PowerShell while a command runs (QuickEdit pauses output until you press Enter). |
+| `404 NOT_FOUND` on a model name | That model may be retired for your key (e.g., `gemini-2.5-flash`). Run `--list-models` and clear any old `FAIRY_MODEL` override. |
+| Fairy replies in text, but no voice plays | Verify `edge-tts` is installed (`python -m pip install -r requirements.txt`), confirm internet access, and run Step 4b (`--speak`). If offline, Fairy automatically falls back to timed visual Speaking animation. |
+| Typing in the Terminal and pressing Enter does nothing | Rainmeter may not find `pythonw.exe` on `PATH`. Run `where.exe pythonw` in PowerShell, then put the full path into `PythonExe=` inside `ZZZ_Roskellia_Desktop\@Resources\Variables.inc` and refresh Rainmeter. |
+| `fairy_output.txt` is missing after cloning | Normal — `ZZZ_Roskellia_Desktop/@Resources/fairy_output.txt` is created automatically on your first query and intentionally ignored by Git. |
