@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -29,21 +30,38 @@ backend = _load_backend()
 
 
 class _FakeModels:
-    def __init__(self, reply_text: str | None = None, exc: Exception | None = None):
+    def __init__(
+        self,
+        reply_text: str | None = None,
+        exc: Exception | None = None,
+        outcomes: dict[str, str | Exception | None] | None = None,
+    ):
         self.reply_text = reply_text
         self.exc = exc
+        self.outcomes = outcomes or {}
         self.calls: list[dict] = []
 
     def generate_content(self, **kwargs):
         self.calls.append(kwargs)
+        model = kwargs.get("model")
+        if model in self.outcomes:
+            outcome = self.outcomes[model]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return SimpleNamespace(text=outcome)
         if self.exc is not None:
             raise self.exc
         return SimpleNamespace(text=self.reply_text)
 
 
 class _FakeClient:
-    def __init__(self, reply_text: str | None = None, exc: Exception | None = None):
-        self.models = _FakeModels(reply_text=reply_text, exc=exc)
+    def __init__(
+        self,
+        reply_text: str | None = None,
+        exc: Exception | None = None,
+        outcomes: dict[str, str | Exception | None] | None = None,
+    ):
+        self.models = _FakeModels(reply_text=reply_text, exc=exc, outcomes=outcomes)
 
 
 class ParseCommandTagsTests(unittest.TestCase):
@@ -540,12 +558,17 @@ class _FakeModelListClient:
 
 
 class ModelConfigurationTests(unittest.TestCase):
-    def test_default_model_is_gemini_35_flash_lite(self):
-        self.assertEqual(backend.DEFAULT_MODEL, "gemini-3.5-flash-lite")
+    def test_default_model_is_gemini_4_hydrogen(self):
+        self.assertEqual(backend.DEFAULT_MODEL, "gemini-4-hydrogen")
+        self.assertEqual(backend.DEFAULT_THINKING_LEVEL, "low")
+        self.assertEqual(
+            backend.DEFAULT_FALLBACK_MODELS,
+            ("gemini-4-hydrogen", "gemini-3.5-flash-lite"),
+        )
 
     def test_resolve_model_name_precedence_and_prefix_stripping(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(backend.resolve_model_name(), "gemini-3.5-flash-lite")
+            self.assertEqual(backend.resolve_model_name(), "gemini-4-hydrogen")
             self.assertEqual(
                 backend.resolve_model_name("models/gemini-3.5-flash"),
                 "gemini-3.5-flash",
@@ -557,6 +580,123 @@ class ModelConfigurationTests(unittest.TestCase):
                 backend.resolve_model_name("models/gemini-explicit"),
                 "gemini-explicit",
             )
+
+    def test_resolve_model_chain(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                backend.resolve_model_chain(),
+                ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+            )
+            self.assertEqual(
+                backend.resolve_model_chain("models/gemini-explicit"),
+                ["gemini-explicit"],
+            )
+            self.assertEqual(
+                backend.resolve_model_chain(
+                    "models/gemini-helium",
+                    fallback_models=("models/gemini-4-hydrogen", "gemini-helium", "gemini-3.5-flash-lite"),
+                ),
+                ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+            )
+
+        with mock.patch.dict(os.environ, {"FAIRY_MODEL": "gemini-helium"}, clear=True):
+            self.assertEqual(
+                backend.resolve_model_chain(),
+                ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+            )
+
+        with mock.patch.dict(
+            os.environ,
+            {"FAIRY_MODEL": "gemini-helium", "FAIRY_FALLBACK_MODELS": "none"},
+            clear=True,
+        ):
+            self.assertEqual(backend.resolve_model_chain(), ["gemini-helium"])
+
+        with mock.patch.dict(
+            os.environ,
+            {"FAIRY_FALLBACK_MODELS": "models/gemini-3.8-flash, gemini-4-hydrogen, gemini-3.5-flash-lite"},
+            clear=True,
+        ):
+            self.assertEqual(
+                backend.resolve_model_chain(),
+                ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+            )
+
+    def test_resolve_and_effective_thinking_level(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(backend.resolve_thinking_level(), "low")
+            self.assertIsNone(backend.resolve_thinking_level("default"))
+            self.assertIsNone(backend.resolve_thinking_level("none"))
+            self.assertEqual(backend.resolve_thinking_level("MEDIUM"), "medium")
+            self.assertEqual(backend.resolve_thinking_level("invalid"), "low")
+
+        with mock.patch.dict(os.environ, {"FAIRY_THINKING_LEVEL": "xhigh"}, clear=True):
+            self.assertEqual(backend.resolve_thinking_level(), "xhigh")
+
+        self.assertEqual(backend._effective_thinking_level("gemini-4-hydrogen", "minimal"), "low")
+        self.assertEqual(backend._effective_thinking_level("gemini-4-hydrogen", "xhigh"), "xhigh")
+        self.assertEqual(backend._effective_thinking_level("gemini-helium", "minimal"), "minimal")
+        self.assertEqual(backend._effective_thinking_level("gemini-helium", "xhigh"), "xhigh")
+        self.assertEqual(backend._effective_thinking_level("gemini-3.5-flash-lite", "minimal"), "minimal")
+        self.assertEqual(backend._effective_thinking_level("gemini-3.5-flash-lite", "xhigh"), "high")
+        self.assertIsNone(backend._effective_thinking_level("gemini-2.5-flash-lite", "low"))
+        self.assertIsNone(backend._effective_thinking_level("gemini-4-hydrogen", None))
+
+    def test_build_generate_config_dict_and_sdk_paths(self):
+        cfg_h = backend._build_generate_config("sys", 0.7, model="gemini-4-hydrogen", thinking_level="low")
+        self.assertNotIn("temperature", cfg_h)
+        self.assertEqual(cfg_h["thinking_config"], {"thinking_level": "low"})
+
+        cfg_h_min = backend._build_generate_config("sys", 0.7, model="gemini-4-hydrogen", thinking_level="minimal")
+        self.assertNotIn("temperature", cfg_h_min)
+        self.assertEqual(cfg_h_min["thinking_config"], {"thinking_level": "low"})
+
+        cfg_he = backend._build_generate_config("sys", 0.7, model="gemini-helium", thinking_level="minimal")
+        self.assertNotIn("temperature", cfg_he)
+        self.assertEqual(cfg_he["thinking_config"], {"thinking_level": "minimal"})
+
+        cfg_fl = backend._build_generate_config("sys", 0.7, model="gemini-3.5-flash-lite", thinking_level="xhigh")
+        self.assertEqual(cfg_fl["temperature"], 0.7)
+        self.assertEqual(cfg_fl["thinking_config"], {"thinking_level": "high"})
+
+        cfg_25 = backend._build_generate_config("sys", 0.7, model="gemini-2.5-flash-lite", thinking_level="low")
+        self.assertEqual(cfg_25["temperature"], 0.7)
+        self.assertNotIn("thinking_config", cfg_25)
+
+        cfg_def = backend._build_generate_config("sys", 0.7, model="gemini-4-hydrogen", thinking_level=None)
+        self.assertNotIn("temperature", cfg_def)
+        self.assertNotIn("thinking_config", cfg_def)
+
+        class _FakeThinkingLevel:
+            LOW = "ENUM_LOW"
+            MINIMAL = "ENUM_MINIMAL"
+
+        class _FakeThinkingConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class _FakeGenerateContentConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_types = SimpleNamespace(
+            ThinkingLevel=_FakeThinkingLevel,
+            ThinkingConfig=_FakeThinkingConfig,
+            GenerateContentConfig=_FakeGenerateContentConfig,
+        )
+        fake_genai = SimpleNamespace(types=fake_types)
+        fake_google = SimpleNamespace(genai=fake_genai)
+        with mock.patch.dict(
+            sys.modules,
+            {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types},
+        ):
+            sdk_cfg = backend._build_generate_config("sys", 0.7, model="gemini-4-hydrogen", thinking_level="low")
+            self.assertNotIn("temperature", sdk_cfg.kwargs)
+            self.assertEqual(sdk_cfg.kwargs["thinking_config"].kwargs, {"thinking_level": "ENUM_LOW"})
+
+            sdk_cfg_fl = backend._build_generate_config("sys", 0.7, model="gemini-3.5-flash-lite", thinking_level="minimal")
+            self.assertEqual(sdk_cfg_fl.kwargs["temperature"], 0.7)
+            self.assertEqual(sdk_cfg_fl.kwargs["thinking_config"].kwargs, {"thinking_level": "ENUM_MINIMAL"})
 
     def test_ask_fairy_passes_resolved_model_to_client(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -586,6 +726,123 @@ class ModelConfigurationTests(unittest.TestCase):
                     speech_token_path=token_path,
                 )
             self.assertEqual(explicit_client.models.calls[0]["model"], "gemini-explicit")
+
+    def test_ask_fairy_fallback_on_503_and_429(self):
+        for err in (
+            RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand."),
+            RuntimeError("429 RESOURCE_EXHAUSTED. Quota exceeded."),
+        ):
+            fake_client = _FakeClient(
+                outcomes={
+                    "gemini-4-hydrogen": err,
+                    "gemini-3.5-flash-lite": "已切换备用链路，绳匠。",
+                }
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = Path(tmp) / "fairy_output.txt"
+                token_path = Path(tmp) / "speech.token"
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    result = backend.ask_fairy(
+                        "汇报状态",
+                        output_path=out_path,
+                        notify_rainmeter=False,
+                        client=fake_client,
+                        tts_enabled=False,
+                        speech_token_path=token_path,
+                    )
+
+            self.assertEqual(result, "已切换备用链路，绳匠。")
+            self.assertEqual(
+                [call["model"] for call in fake_client.models.calls],
+                ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+            )
+            self.assertNotIn("temperature", fake_client.models.calls[0]["config"])
+            self.assertEqual(fake_client.models.calls[0]["config"]["thinking_config"], {"thinking_level": "low"})
+            self.assertEqual(fake_client.models.calls[1]["config"]["temperature"], 0.7)
+            self.assertEqual(fake_client.models.calls[1]["config"]["thinking_config"], {"thinking_level": "low"})
+
+    def test_ask_fairy_no_fallback_on_non_retryable_error(self):
+        for err in (
+            RuntimeError("403 PERMISSION_DENIED. API key restricted."),
+            RuntimeError("network timeout"),
+        ):
+            fake_client = _FakeClient(
+                outcomes={
+                    "gemini-4-hydrogen": err,
+                    "gemini-3.5-flash-lite": "should not be called",
+                }
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = Path(tmp) / "fairy_output.txt"
+                token_path = Path(tmp) / "speech.token"
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    result = backend.ask_fairy(
+                        "测试",
+                        output_path=out_path,
+                        notify_rainmeter=False,
+                        client=fake_client,
+                        tts_enabled=False,
+                        speech_token_path=token_path,
+                    )
+
+            self.assertTrue(result.startswith("[警告]"))
+            self.assertEqual([call["model"] for call in fake_client.models.calls], ["gemini-4-hydrogen"])
+
+    def test_ask_fairy_all_models_503_resets_ring_to_standby(self):
+        fake_client = _FakeClient(
+            outcomes={
+                "gemini-4-hydrogen": RuntimeError("503 UNAVAILABLE"),
+                "gemini-3.5-flash-lite": RuntimeError("503 UNAVAILABLE"),
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(backend, "notify_rainmeter_terminal") as mock_term,
+                mock.patch.object(backend, "notify_rainmeter_ring") as mock_ring,
+            ):
+                result = backend.ask_fairy(
+                    "你好",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                    tts_enabled=False,
+                    speech_token_path=token_path,
+                )
+
+            self.assertTrue(result.startswith("[警告]"))
+            self.assertEqual(
+                [call["model"] for call in fake_client.models.calls],
+                ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+            )
+            mock_term.assert_called_once()
+            mock_ring.assert_called_once()
+            self.assertEqual(mock_ring.call_args.kwargs["state"], 0)
+            self.assertEqual(mock_ring.call_args.kwargs["speak_ticks"], 0)
+
+    def test_cli_passes_fallback_models_and_thinking_level(self):
+        with mock.patch.object(backend, "ask_fairy", return_value="OK") as mock_ask:
+            rc = backend.main(
+                [
+                    "--no-rainmeter",
+                    "--model",
+                    "gemini-helium",
+                    "--fallback-models",
+                    "gemini-4-hydrogen,gemini-3.5-flash-lite",
+                    "--thinking-level",
+                    "minimal",
+                    "你好",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_ask.call_args.kwargs["model"], "gemini-helium")
+        self.assertEqual(
+            mock_ask.call_args.kwargs["fallback_models"],
+            ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+        )
+        self.assertEqual(mock_ask.call_args.kwargs["thinking_level"], "minimal")
 
     def test_list_available_models_filters_and_deduplicates(self):
         entries = [

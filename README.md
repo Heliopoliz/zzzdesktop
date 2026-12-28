@@ -39,12 +39,15 @@ ZZZ_Roskellia_Desktop/
    ```powershell
    setx GEMINI_API_KEY "your_api_key_here"
    ```
-   The backend defaults to `gemini-3.5-flash-lite`. To check which models your key can access or override the model:
+   The backend defaults to `gemini-4-hydrogen` with `thinking_level=low` (fast chat) and automatically falls back to `gemini-3.5-flash-lite` on `503`/`429` spikes (it also omits `temperature` on Gemini 4 models per Google's migration guide). To check available models or override settings:
    ```powershell
    python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --list-models
-   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-3.5-flash-lite "你好"
-   # Or persist an override across Rainmeter runs:
-   setx FAIRY_MODEL "gemini-3.5-flash-lite"
+   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-4-hydrogen --thinking-level low "你好"
+   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-helium --fallback-models gemini-4-hydrogen,gemini-3.5-flash-lite "你好"
+   # Or persist overrides across Rainmeter runs (restart Rainmeter after setx):
+   setx FAIRY_MODEL "gemini-4-hydrogen"
+   setx FAIRY_THINKING_LEVEL "low"                                # minimal|low|medium|high|xhigh|default
+   setx FAIRY_FALLBACK_MODELS "gemini-4-hydrogen,gemini-3.5-flash-lite"  # or "none" to disable
    ```
 4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Roskellia_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
 5. Refresh Rainmeter and load both skins:

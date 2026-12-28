@@ -20,7 +20,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_OUTPUT_PATH = SCRIPT_DIR / "fairy_output.txt"
 DEFAULT_APPS_CONFIG_PATH = SCRIPT_DIR / "fairy_apps.json"
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-3.5-flash-lite")
+DEFAULT_THINKING_LEVEL = "low"
+VALID_THINKING_LEVELS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
+RETRYABLE_HTTP_CODE_PATTERN = re.compile(r"\b(?:429|503|504)\b")
 DEFAULT_RING_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing"
 DEFAULT_TERMINAL_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal"
 MAX_COMMANDS_PER_REPLY = 3
@@ -992,25 +996,155 @@ def _get_genai_client(api_key: str) -> Any:
     return genai.Client(api_key=api_key)
 
 
-def _build_generate_config(system_instruction: str, temperature: float) -> Any:
+def _is_gemini_4_model(model_id: str) -> bool:
+    """Return True for Gemini 4-generation models (including gemini-helium) that ignore temperature."""
+    normalized = model_id.strip().lower().removeprefix("models/")
+    return normalized.startswith(("gemini-4-", "gemini-helium"))
+
+
+def resolve_thinking_level(explicit_level: str | None = None) -> str | None:
+    """Resolve thinking_level from argument, FAIRY_THINKING_LEVEL env var, or DEFAULT_THINKING_LEVEL."""
+    raw = explicit_level if explicit_level is not None else os.environ.get("FAIRY_THINKING_LEVEL")
+    cleaned = (raw or "").strip().lower()
+    if not cleaned:
+        return DEFAULT_THINKING_LEVEL
+    if cleaned in ("default", "auto", "off", "none"):
+        return None
+    if cleaned in VALID_THINKING_LEVELS:
+        return cleaned
+    return DEFAULT_THINKING_LEVEL
+
+
+def _effective_thinking_level(model_id: str, thinking_level: str | None) -> str | None:
+    """Clamp or omit thinking_level so requests stay valid across model generations."""
+    if thinking_level is None:
+        return None
+    model = model_id.strip().lower().removeprefix("models/")
+    level = thinking_level.strip().lower()
+    if level not in VALID_THINKING_LEVELS:
+        return None
+    if model.startswith(("gemini-2.", "gemini-1.")):
+        return None
+    if level == "minimal" and not model.startswith(
+        (
+            "gemini-helium",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash",
+            "gemini-nano-banana",
+            "gemini-robotics",
+        )
+    ):
+        return "low"
+    if level == "xhigh" and not model.startswith(
+        ("gemini-4-hydrogen", "gemini-helium", "gemini-4-neon")
+    ):
+        return "high"
+    return level
+
+
+def _build_generate_config(
+    system_instruction: str,
+    temperature: float | None = 0.7,
+    *,
+    model: str = DEFAULT_MODEL,
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL,
+) -> Any:
+    kwargs: dict[str, Any] = {"system_instruction": system_instruction}
+    if temperature is not None and not _is_gemini_4_model(model):
+        kwargs["temperature"] = temperature
+
+    effective_level = _effective_thinking_level(model, thinking_level)
     try:
         from google.genai import types
 
-        return types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=temperature,
-        )
+        if effective_level is not None:
+            level_enum = getattr(types, "ThinkingLevel", None)
+            level_val = (
+                getattr(level_enum, effective_level.upper(), effective_level.upper())
+                if level_enum is not None
+                else effective_level.upper()
+            )
+            try:
+                kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=level_val)
+            except (TypeError, ValueError):
+                pass
+        return types.GenerateContentConfig(**kwargs)
     except ImportError:
-        return {
-            "system_instruction": system_instruction,
-            "temperature": temperature,
-        }
+        if effective_level is not None:
+            kwargs["thinking_config"] = {"thinking_level": effective_level}
+        return kwargs
 
 
 def resolve_model_name(explicit_model: str | None = None) -> str:
     """Resolve Gemini model ID from explicit argument, FAIRY_MODEL env var, or DEFAULT_MODEL."""
     raw = (explicit_model or "").strip() or os.environ.get("FAIRY_MODEL", "").strip() or DEFAULT_MODEL
     return raw.removeprefix("models/").strip() or DEFAULT_MODEL
+
+
+def _parse_fallback_models_str(raw: str) -> list[str]:
+    cleaned = raw.strip()
+    if cleaned.lower() in ("", "none", "off", "false", "0"):
+        return []
+    models: list[str] = []
+    for part in cleaned.split(","):
+        model_id = part.strip().removeprefix("models/").strip()
+        if model_id:
+            models.append(model_id)
+    return models
+
+
+def resolve_model_chain(
+    explicit_model: str | None = None,
+    fallback_models: list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Return ordered, deduplicated [primary, *fallbacks] Gemini model IDs."""
+    primary = resolve_model_name(explicit_model)
+    if fallback_models is not None:
+        raw_fallbacks = [
+            entry.strip().removeprefix("models/").strip()
+            for entry in fallback_models
+            if isinstance(entry, str) and entry.strip().removeprefix("models/").strip()
+        ]
+    elif "FAIRY_FALLBACK_MODELS" in os.environ:
+        raw_fallbacks = _parse_fallback_models_str(os.environ["FAIRY_FALLBACK_MODELS"])
+    elif (explicit_model or "").strip():
+        raw_fallbacks = []
+    else:
+        raw_fallbacks = list(DEFAULT_FALLBACK_MODELS)
+
+    chain: list[str] = []
+    for candidate in (primary, *raw_fallbacks):
+        if candidate and candidate not in chain:
+            chain.append(candidate)
+    return chain
+
+
+def _is_retryable_model_error(exc: Exception) -> bool:
+    """Return True for transient capacity or rate-limit errors where fallback makes sense."""
+    code = getattr(exc, "code", None)
+    status_code = getattr(exc, "status_code", None)
+    if code in (429, 503, 504) or status_code in (429, 503, 504):
+        return True
+    status = str(getattr(exc, "status", "") or "").upper()
+    if status in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED"):
+        return True
+    message = str(exc)
+    if RETRYABLE_HTTP_CODE_PATTERN.search(message):
+        return True
+    lower = message.lower()
+    return any(
+        needle in lower
+        for needle in (
+            "unavailable",
+            "resource_exhausted",
+            "high demand",
+            "overloaded",
+            "rate limit",
+            "quota exceeded",
+        )
+    )
 
 
 def list_available_models(client: Any | None = None) -> list[str]:
@@ -1046,6 +1180,8 @@ def ask_fairy(
     notify_rainmeter: bool = True,
     client: Any | None = None,
     model: str | None = None,
+    fallback_models: list[str] | tuple[str, ...] | None = None,
+    thinking_level: str | None = None,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
     tts_enabled: bool | None = None,
@@ -1075,13 +1211,28 @@ def ask_fairy(
                     raise RuntimeError("未检测到环境变量 GEMINI_API_KEY")
                 active_client = _get_genai_client(api_key)
 
-            active_model = resolve_model_name(model)
-            config = _build_generate_config(FAIRY_PERSONA, temperature=0.7)
-            response = active_client.models.generate_content(
-                model=active_model,
-                contents=query,
-                config=config,
-            )
+            model_chain = resolve_model_chain(model, fallback_models=fallback_models)
+            resolved_thinking_level = resolve_thinking_level(thinking_level)
+            response = None
+            for idx, active_model in enumerate(model_chain):
+                config = _build_generate_config(
+                    FAIRY_PERSONA,
+                    temperature=0.7,
+                    model=active_model,
+                    thinking_level=resolved_thinking_level,
+                )
+                try:
+                    response = active_client.models.generate_content(
+                        model=active_model,
+                        contents=query,
+                        config=config,
+                    )
+                    break
+                except Exception as exc:
+                    if idx + 1 < len(model_chain) and _is_retryable_model_error(exc):
+                        continue
+                    raise
+
             raw_text = getattr(response, "text", None)
             if raw_text is None or not str(raw_text).strip():
                 result_text = "[警告] 神经连接波动，未收到有效响应。"
@@ -1138,7 +1289,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ring-config", default=DEFAULT_RING_CONFIG, help="Rainmeter config name for Fairy_Core_Ring.ini")
     parser.add_argument("--terminal-config", default=DEFAULT_TERMINAL_CONFIG, help="Rainmeter config name for Fairy_Terminal.ini")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT_PATH), help="Path to fairy_output.txt")
-    parser.add_argument("--model", default=None, help="Gemini model ID override (defaults to FAIRY_MODEL env var or gemini-3.5-flash-lite)")
+    parser.add_argument("--model", default=None, help=f"Gemini model ID override (defaults to FAIRY_MODEL env var or {DEFAULT_MODEL})")
+    parser.add_argument("--fallback-models", default=None, help="Comma-separated fallback model IDs on 503/429 (or 'none' to disable)")
+    parser.add_argument("--thinking-level", default=None, help=f"Thinking level: minimal|low|medium|high|xhigh|default (defaults to FAIRY_THINKING_LEVEL or {DEFAULT_THINKING_LEVEL})")
     parser.add_argument("--list-models", action="store_true", help="List generateContent-capable models available to GEMINI_API_KEY and exit")
     parser.add_argument("--no-tts", action="store_true", help="Disable edge-tts voice playback for this run")
     parser.add_argument("--tts-voice", default=None, help=f"edge-tts voice name override (default: {DEFAULT_TTS_VOICE})")
@@ -1193,6 +1346,11 @@ def main(argv: list[str] | None = None) -> int:
             notify_rainmeter_done(args.rainmeter_exe, args.ring_config, args.terminal_config)
         return 0
 
+    fallback_models = (
+        _parse_fallback_models_str(args.fallback_models)
+        if args.fallback_models is not None
+        else None
+    )
     output = ask_fairy(
         query,
         output_path=Path(args.output),
@@ -1201,6 +1359,8 @@ def main(argv: list[str] | None = None) -> int:
         terminal_config=args.terminal_config,
         notify_rainmeter=not args.no_rainmeter,
         model=args.model,
+        fallback_models=fallback_models,
+        thinking_level=args.thinking_level,
         tts_enabled=False if args.no_tts else None,
         tts_voice=args.tts_voice,
         tts_rate=args.tts_rate,
