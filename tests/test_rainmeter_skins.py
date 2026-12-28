@@ -52,6 +52,7 @@ class SuiteStructureTests(unittest.TestCase):
     def test_expected_files_and_folders_exist(self):
         expected_paths = [
             REPO_ROOT / "README.md",
+            REPO_ROOT / "SETUP.md",
             REPO_ROOT / "requirements.txt",
             REPO_ROOT / ".gitignore",
             RESOURCES_DIR / "Fonts" / "README.txt",

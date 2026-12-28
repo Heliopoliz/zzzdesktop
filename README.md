@@ -2,6 +2,19 @@
 
 Zenless Zone Zero (绝区零) — **Roskellia (罗斯凯莉法)** faction themed Windows desktop suite built with native **Rainmeter** Direct2D vector skins and a **Python** Gemini API backend (`google-genai`).
 
+> **New here?** Follow the step-by-step **[Windows Setup Guide (`SETUP.md`)](SETUP.md)** to install and test everything in about 5 minutes (handles OneDrive `Documents`, `setx` reload, `edge-tts` voice, and troubleshooting).
+
+## Project Status (Checkpoint 1)
+
+| Component | Status | Notes |
+| :--- | :--- | :--- |
+| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking), fast `503`/`429`/timeout fallback, `edge-tts` voice, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
+| `04_Fairy_Terminal/CoreRing/` | Ready | 60FPS Direct2D Fairy H.D.D. Eye with Standby / Thinking / outward-wave Speaking states |
+| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge |
+| `01_SystemMonitor/` | Planned | Reserved for CPU / GPU / RAM bars |
+| `02_Clock_Weather/` | Planned | Reserved for stylized ZZZ typography clock & date |
+| `03_QuickLaunch_Files/` | Planned | Reserved for app shortcuts & file management tiles |
+
 ## Directory Structure
 
 ```text
@@ -11,13 +24,13 @@ ZZZ_Roskellia_Desktop/
 │   ├── Variables.inc           # Shared RGBA colors, typography, chamfer metrics, config names
 │   ├── fairy_apps.json         # Optional custom allowlisted app aliases (shell=False)
 │   ├── fairy_backend.py        # Gemini API bridge, Rainmeter bang notifier & safe [CMD:...] handler
-│   └── fairy_output.txt        # UTF-8 IPC bridge file polled by WebParser
+│   └── fairy_output.txt        # UTF-8 IPC bridge file created at runtime (git-ignored)
 ├── 01_SystemMonitor/           # Reserved for CPU/GPU/RAM skins
 ├── 02_Clock_Weather/           # Reserved for stylized ZZZ typography clock & date
 ├── 03_QuickLaunch_Files/       # Reserved for app shortcuts & file management tiles
 └── 04_Fairy_Terminal/
     ├── CoreRing/
-    │   └── Fairy_Core_Ring.ini # 60FPS Direct2D rotating core ring
+    │   └── Fairy_Core_Ring.ini # 60FPS Direct2D rotating Fairy H.D.D. Eye
     └── Terminal/
         └── Fairy_Terminal.ini  # 45-degree chamfered interactive AI terminal
 ```
@@ -25,29 +38,34 @@ ZZZ_Roskellia_Desktop/
 > **Why sibling subfolders under `04_Fairy_Terminal/`?**  
 > Rainmeter only allows one active `.ini` file per config directory. Placing `Fairy_Core_Ring.ini` and `Fairy_Terminal.ini` in `CoreRing/` and `Terminal/` lets both skins stay loaded simultaneously while still sharing `#@#` (`ZZZ_Roskellia_Desktop\@Resources\`).
 
-## Windows Installation
+## Quick Start (Windows)
 
-1. Copy or symlink `ZZZ_Roskellia_Desktop` into your Rainmeter skins folder:
+For full walkthroughs, ZIP install, font tips, and troubleshooting, see **[`SETUP.md`](SETUP.md)**.
+
+1. Link (or copy) `ZZZ_Roskellia_Desktop` into your Rainmeter skins folder (works with OneDrive-redirected `Documents` too):
    ```powershell
-   %USERPROFILE%\Documents\Rainmeter\Skins\ZZZ_Roskellia_Desktop
+   $skinsDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Rainmeter\Skins"
+   New-Item -ItemType Directory -Force -Path $skinsDir | Out-Null
+   cmd /c mklink /J (Join-Path $skinsDir "ZZZ_Roskellia_Desktop") (Resolve-Path ".\ZZZ_Roskellia_Desktop").Path
    ```
 2. Install Python dependencies (Python 3.10+ recommended):
    ```powershell
    python -m pip install -r requirements.txt
    ```
-3. Configure your Gemini API key as a user environment variable (and restart Rainmeter so it inherits the variable):
+3. Configure your Gemini API key as a user environment variable (and **restart Rainmeter** so it inherits the variable):
    ```powershell
    setx GEMINI_API_KEY "your_api_key_here"
    ```
-   The backend defaults to `gemini-4-hydrogen` with `thinking_level=low` (fast chat) and automatically falls back to `gemini-3.5-flash-lite` on `503`/`429` spikes (it also omits `temperature` on Gemini 4 models per Google's migration guide). To check available models or override settings:
+   The backend defaults to `gemini-4-hydrogen` with `thinking_level=low` (fast chat), a `20s` per-model timeout (`FAIRY_HTTP_TIMEOUT_MS`), single-attempt SDK retries for fast failover, and automatic fallback to `gemini-3.5-flash-lite` on `429`/`503`/`504`/timeout spikes (omitting `temperature` on Gemini 4 models per Google's migration guide). To inspect or override settings:
    ```powershell
    python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --list-models
-   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-4-hydrogen --thinking-level low "你好"
+   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose "你好"
    python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-helium --fallback-models gemini-4-hydrogen,gemini-3.5-flash-lite "你好"
    # Or persist overrides across Rainmeter runs (restart Rainmeter after setx):
    setx FAIRY_MODEL "gemini-4-hydrogen"
-   setx FAIRY_THINKING_LEVEL "low"                                # minimal|low|medium|high|xhigh|default
-   setx FAIRY_FALLBACK_MODELS "gemini-4-hydrogen,gemini-3.5-flash-lite"  # or "none" to disable
+   setx FAIRY_THINKING_LEVEL "low"                                      # minimal|low|medium|high|xhigh|default
+   setx FAIRY_FALLBACK_MODELS "gemini-4-hydrogen,gemini-3.5-flash-lite" # or "none" to disable
+   setx FAIRY_HTTP_TIMEOUT_MS "20000"                                   # per-model timeout in ms (min 1000)
    ```
 4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Roskellia_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
 5. Refresh Rainmeter and load both skins:
