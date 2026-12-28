@@ -62,11 +62,30 @@ Flow when submitting a prompt:
 1. Clicking the input bar in `Fairy_Terminal.ini` triggers `MeasureInput` (`ExecuteBatch 1-2`).
 2. `Command1` updates `#UserInput#`, resets `SpeakTicks=0`, sets `IsThinking=1` on `CoreRing` via `!SetVariable`, and triggers `!UpdateMeasure MeasureFairyState`.
 3. `Command2` runs `fairy_backend.py` passing `--rainmeter-exe`, `--ring-config`, `--terminal-config`, and `[MeasureInput]` (section variable so Rainmeter supplies the newly entered text instead of expanding `#UserInput#` early).
-4. Once `fairy_backend.py` finishes, its `finally` block writes `fairy_output.txt` atomically and signals Rainmeter:
-   - **On success:** sets `SpeakTicks` (3–9s scaled to reply length), sets `IsThinking=2` (Speaking), triggers `!UpdateMeasure MeasureFairyState`, and refreshes `MeasureFairyReply` on the terminal. The eye automatically returns to Standby when `SpeakTicks` elapses.
-   - **On empty input / error:** resets `SpeakTicks=0`, `IsThinking=0`, triggers `MeasureFairyState`, and refreshes `MeasureFairyReply`.
+4. Once `fairy_backend.py` finishes, it writes `fairy_output.txt` atomically and signals Rainmeter:
+   - Immediately refreshes `MeasureFairyReply` on the terminal so the reply text appears right away.
+   - **On success with TTS enabled (`edge-tts`):** skips `[SYS]`/`[EXEC]`/`[WARN]`/`[DENIED]` lines, synthesizes speech, switches the eye to Speaking (`IsThinking=2`, safety cap `SpeakTicks=1800`) right as audio starts, and returns to Standby (`IsThinking=0`) when playback finishes (unless superseded by a newer request).
+   - **Fallback (offline / `edge-tts` unavailable / `--no-tts`):** sets timed visual Speaking (`SpeakTicks`, 3–9s scaled to reply length) and `IsThinking=2`, returning to Standby automatically.
+   - **On empty input / error:** resets `SpeakTicks=0`, `IsThinking=0`, and triggers `MeasureFairyState`.
 
 **Manual previews:** Left-click the eye to toggle Standby ↔ Speaking, middle-click to toggle Standby ↔ Thinking, or right-click to pick any state from the context menu.
+
+### Voice Output (`edge-tts`)
+`edge-tts` is included in `requirements.txt` (requires internet; plays MP3 natively via Windows MCI/`winmm.dll`, no `ffmpeg` needed).
+
+```powershell
+# Standalone voice test (no Gemini call)
+python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --speak "系统启动完毕，欢迎回来，绳匠。"
+
+# Mute a single run
+python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts "汇报当前系统负载"
+
+# Optional persistent tuning (restart Rainmeter after setx)
+setx FAIRY_TTS "edge"                      # set to "off" to disable globally
+setx FAIRY_TTS_VOICE "zh-CN-XiaoxiaoNeural" # e.g. zh-CN-XiaoyiNeural
+setx FAIRY_TTS_RATE "+6%"
+setx FAIRY_TTS_PITCH "+2Hz"
+```
 
 ## Safe `[CMD:...]` Command Parser
 

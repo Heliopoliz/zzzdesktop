@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import ctypes
 import json
 import os
@@ -23,6 +24,12 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_RING_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing"
 DEFAULT_TERMINAL_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal"
 MAX_COMMANDS_PER_REPLY = 3
+
+DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
+DEFAULT_TTS_RATE = "+6%"
+DEFAULT_TTS_PITCH = "+2Hz"
+SPEAK_SAFETY_TICKS = 1800
+DEFAULT_SPEECH_TOKEN_PATH = Path(tempfile.gettempdir()) / "zzz_fairy_speech.token"
 
 CMD_TAG_PATTERN = re.compile(r"[\[\【]\s*CMD\s*[:：]\s*([^\]\】]+?)\s*[\]\】]", re.IGNORECASE)
 SHELL_META_PATTERN = re.compile(r"[;&|<>`$\r\n\x00]")
@@ -271,6 +278,33 @@ def compute_speak_ticks(
     return int(round(duration * fps))
 
 
+def notify_rainmeter_terminal(
+    rainmeter_exe: str | None,
+    terminal_config: str | None,
+) -> None:
+    """Refresh WebParser on the Fairy Terminal skin immediately."""
+    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
+    if not exe or not terminal_config:
+        return
+    send_rainmeter_bang(exe, "!CommandMeasure", "MeasureFairyReply", "Update", terminal_config)
+
+
+def notify_rainmeter_ring(
+    rainmeter_exe: str | None,
+    ring_config: str | None,
+    *,
+    state: int,
+    speak_ticks: int = 0,
+) -> None:
+    """Update Fairy Eye state (0=Standby, 1=Thinking, 2=Speaking) and SpeakTicks."""
+    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
+    if not exe or not ring_config:
+        return
+    send_rainmeter_bang(exe, "!SetVariable", "SpeakTicks", str(max(0, speak_ticks)), ring_config)
+    send_rainmeter_bang(exe, "!SetVariable", "IsThinking", str(state), ring_config)
+    send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureFairyState", ring_config)
+
+
 def notify_rainmeter_done(
     rainmeter_exe: str | None,
     ring_config: str | None,
@@ -279,20 +313,258 @@ def notify_rainmeter_done(
     speak_ticks: int = 0,
 ) -> None:
     """Transition Fairy Eye to Speaking (for speak_ticks > 0) or Standby, and refresh WebParser."""
-    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
-    if not exe:
-        return
+    state = 2 if speak_ticks > 0 else 0
+    notify_rainmeter_ring(rainmeter_exe, ring_config, state=state, speak_ticks=max(0, speak_ticks))
+    notify_rainmeter_terminal(rainmeter_exe, terminal_config)
 
-    if ring_config:
-        if speak_ticks > 0:
-            send_rainmeter_bang(exe, "!SetVariable", "SpeakTicks", str(speak_ticks), ring_config)
-            send_rainmeter_bang(exe, "!SetVariable", "IsThinking", "2", ring_config)
+
+def claim_speech_token(token_path: Path = DEFAULT_SPEECH_TOKEN_PATH) -> str:
+    """Write a unique speech generation token so newer prompts supersede older audio."""
+    token = f"{os.getpid()}-{time.time_ns()}"
+    try:
+        atomic_write_text(Path(token_path), token)
+    except OSError:
+        pass
+    return token
+
+
+def is_speech_token_current(token_path: Path, token: str) -> bool:
+    """Return True if token_path is missing/unreadable or still matches token."""
+    try:
+        current = Path(token_path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    return not current or current == token
+
+
+def is_tts_enabled(no_tts: bool = False) -> bool:
+    """Return whether edge-tts voice output is enabled."""
+    if no_tts:
+        return False
+    mode = os.environ.get("FAIRY_TTS", "edge").strip().lower()
+    return mode not in {"0", "false", "off", "no", "none", "disabled"}
+
+
+def resolve_tts_config(
+    voice: str | None = None,
+    rate: str | None = None,
+    pitch: str | None = None,
+) -> tuple[str, str, str]:
+    """Resolve (voice, rate, pitch) from explicit args, env vars, or defaults."""
+    resolved_voice = (voice or "").strip() or os.environ.get("FAIRY_TTS_VOICE", "").strip() or DEFAULT_TTS_VOICE
+    resolved_rate = (rate or "").strip() or os.environ.get("FAIRY_TTS_RATE", "").strip() or DEFAULT_TTS_RATE
+    resolved_pitch = (pitch or "").strip() or os.environ.get("FAIRY_TTS_PITCH", "").strip() or DEFAULT_TTS_PITCH
+    return resolved_voice, resolved_rate, resolved_pitch
+
+
+_NON_SPEAKABLE_PREFIXES = ("[SYS]", "[EXEC]", "[WARN]", "[DENIED]", "[FAIRY", "[警告]")
+
+
+def extract_speakable_text(text: str) -> str:
+    """Strip telemetry lines, command tags, and markdown formatting for spoken TTS."""
+    kept_lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if any(line.startswith(prefix) for prefix in _NON_SPEAKABLE_PREFIXES):
+            continue
+        line = CMD_TAG_PATTERN.sub("", line)
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            kept_lines.append(line)
+    return " ".join(kept_lines).strip()
+
+
+def synthesize_edge_tts(
+    text: str,
+    output_mp3: Path,
+    *,
+    voice: str = DEFAULT_TTS_VOICE,
+    rate: str = DEFAULT_TTS_RATE,
+    pitch: str = DEFAULT_TTS_PITCH,
+    timeout: float = 15.0,
+) -> bool:
+    """Synthesize speech MP3 via edge-tts (lazy import)."""
+    try:
+        import edge_tts  # type: ignore
+
+        async def _run() -> None:
+            communicator = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+            await communicator.save(str(output_mp3))
+
+        asyncio.run(asyncio.wait_for(_run(), timeout=timeout))
+        target = Path(output_mp3)
+        return target.is_file() and target.stat().st_size > 0
+    except (ImportError, asyncio.TimeoutError, Exception):
+        return False
+
+
+def _play_audio_windows_mci(
+    audio_path: Path,
+    *,
+    is_superseded: Callable[[], bool] | None = None,
+    max_seconds: float = 60.0,
+) -> bool:
+    """Play an MP3 natively on Windows via winmm MCI without external tools."""
+    try:
+        mci = ctypes.windll.winmm.mciSendStringW  # type: ignore[attr-defined]
+    except Exception:
+        return False
+
+    alias = f"fairy_tts_{os.getpid()}_{time.time_ns() % 1000000}"
+    opened = False
+    try:
+        open_cmd = f'open "{audio_path}" type mpegvideo alias {alias}'
+        if mci(open_cmd, None, 0, 0) != 0:
+            return False
+        opened = True
+
+        if mci(f"play {alias}", None, 0, 0) != 0:
+            return False
+
+        status_buf = ctypes.create_unicode_buffer(64)
+        started = time.monotonic()
+        while time.monotonic() - started < max_seconds:
+            if is_superseded is not None and is_superseded():
+                mci(f"stop {alias}", None, 0, 0)
+                break
+            status_buf.value = ""
+            if mci(f"status {alias} mode", status_buf, len(status_buf), 0) != 0:
+                break
+            if status_buf.value.strip().lower() != "playing":
+                break
+            time.sleep(0.05)
         else:
-            send_rainmeter_bang(exe, "!SetVariable", "SpeakTicks", "0", ring_config)
-            send_rainmeter_bang(exe, "!SetVariable", "IsThinking", "0", ring_config)
-        send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureFairyState", ring_config)
-    if terminal_config:
-        send_rainmeter_bang(exe, "!CommandMeasure", "MeasureFairyReply", "Update", terminal_config)
+            mci(f"stop {alias}", None, 0, 0)
+        return True
+    except Exception:
+        return False
+    finally:
+        if opened:
+            try:
+                mci(f"close {alias}", None, 0, 0)
+            except Exception:
+                pass
+
+
+def play_audio_file(
+    audio_path: Path,
+    *,
+    is_superseded: Callable[[], bool] | None = None,
+    max_seconds: float = 60.0,
+) -> bool:
+    """Play a synthesized MP3 file natively on Windows or via common POSIX players."""
+    target = Path(audio_path)
+    if not target.is_file():
+        return False
+
+    if sys.platform == "win32":
+        return _play_audio_windows_mci(target, is_superseded=is_superseded, max_seconds=max_seconds)
+
+    candidates = [
+        ("afplay", [str(target)]),
+        ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", str(target)]),
+        ("mpg123", ["-q", str(target)]),
+    ]
+    for binary, args in candidates:
+        resolved = shutil.which(binary)
+        if not resolved:
+            continue
+        try:
+            proc = subprocess.Popen(
+                [resolved, *args],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            started = time.monotonic()
+            while proc.poll() is None:
+                if (is_superseded is not None and is_superseded()) or (time.monotonic() - started >= max_seconds):
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    break
+                time.sleep(0.05)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def speak_text(
+    text: str,
+    *,
+    rainmeter_exe: str | None = None,
+    ring_config: str | None = None,
+    notify_rainmeter: bool = False,
+    voice: str | None = None,
+    rate: str | None = None,
+    pitch: str | None = None,
+    speech_token_path: Path = DEFAULT_SPEECH_TOKEN_PATH,
+    token: str | None = None,
+    tts_synthesizer: Callable[..., bool] | None = None,
+    audio_player: Callable[..., bool] | None = None,
+) -> bool:
+    """Synthesize and play Fairy dialogue, syncing Speaking/Standby states if requested."""
+    speakable = extract_speakable_text(text)
+    if not speakable:
+        return False
+
+    active_voice, active_rate, active_pitch = resolve_tts_config(voice, rate, pitch)
+    active_token = token if token is not None else claim_speech_token(speech_token_path)
+    synth_fn = synthesize_edge_tts if tts_synthesizer is None else tts_synthesizer
+    player_fn = play_audio_file if audio_player is None else audio_player
+
+    temp_mp3: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="zzz_fairy_tts_",
+            suffix=".mp3",
+            dir=tempfile.gettempdir(),
+            delete=False,
+        ) as fh:
+            temp_mp3 = Path(fh.name)
+
+        if not synth_fn(
+            speakable,
+            temp_mp3,
+            voice=active_voice,
+            rate=active_rate,
+            pitch=active_pitch,
+        ):
+            return False
+
+        if not is_speech_token_current(speech_token_path, active_token):
+            return False
+
+        if notify_rainmeter:
+            notify_rainmeter_ring(
+                rainmeter_exe,
+                ring_config,
+                state=2,
+                speak_ticks=SPEAK_SAFETY_TICKS,
+            )
+
+        played = bool(
+            player_fn(
+                temp_mp3,
+                is_superseded=lambda: not is_speech_token_current(speech_token_path, active_token),
+            )
+        )
+        if played and notify_rainmeter and is_speech_token_current(speech_token_path, active_token):
+            notify_rainmeter_ring(rainmeter_exe, ring_config, state=0, speak_ticks=0)
+        return played
+    finally:
+        if temp_mp3 is not None:
+            try:
+                temp_mp3.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _normalize_alias(raw: str) -> str:
@@ -776,9 +1048,18 @@ def ask_fairy(
     model: str | None = None,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
+    tts_enabled: bool | None = None,
+    tts_voice: str | None = None,
+    tts_rate: str | None = None,
+    tts_pitch: str | None = None,
+    speech_token_path: Path | None = None,
+    tts_synthesizer: Callable[..., bool] | None = None,
+    audio_player: Callable[..., bool] | None = None,
 ) -> str:
-    """Query Gemini as Fairy, handle safe [CMD:...] tags, write output, and reset UI state."""
+    """Query Gemini as Fairy, handle safe [CMD:...] tags, write output, speak, and sync UI state."""
     target_output = Path(output_path) if output_path is not None else DEFAULT_OUTPUT_PATH
+    token_path = Path(speech_token_path) if speech_token_path is not None else DEFAULT_SPEECH_TOKEN_PATH
+    token = claim_speech_token(token_path)
     query = user_input.strip()
     result_text = ""
     succeeded = False
@@ -819,13 +1100,34 @@ def ask_fairy(
         if result_text:
             atomic_write_text(target_output, result_text)
         if notify_rainmeter:
-            speak_ticks = compute_speak_ticks(result_text) if succeeded else 0
-            notify_rainmeter_done(
-                rainmeter_exe,
-                ring_config,
-                terminal_config,
-                speak_ticks=speak_ticks,
-            )
+            notify_rainmeter_terminal(rainmeter_exe, terminal_config)
+
+        if succeeded:
+            use_tts = is_tts_enabled() if tts_enabled is None else tts_enabled
+            spoke = False
+            if use_tts:
+                spoke = speak_text(
+                    result_text,
+                    rainmeter_exe=rainmeter_exe,
+                    ring_config=ring_config,
+                    notify_rainmeter=notify_rainmeter,
+                    voice=tts_voice,
+                    rate=tts_rate,
+                    pitch=tts_pitch,
+                    speech_token_path=token_path,
+                    token=token,
+                    tts_synthesizer=tts_synthesizer,
+                    audio_player=audio_player,
+                )
+            if not spoke and notify_rainmeter and is_speech_token_current(token_path, token):
+                notify_rainmeter_ring(
+                    rainmeter_exe,
+                    ring_config,
+                    state=2,
+                    speak_ticks=compute_speak_ticks(result_text),
+                )
+        elif notify_rainmeter and is_speech_token_current(token_path, token):
+            notify_rainmeter_ring(rainmeter_exe, ring_config, state=0, speak_ticks=0)
 
     return result_text
 
@@ -838,6 +1140,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT_PATH), help="Path to fairy_output.txt")
     parser.add_argument("--model", default=None, help="Gemini model ID override (defaults to FAIRY_MODEL env var or gemini-3.5-flash-lite)")
     parser.add_argument("--list-models", action="store_true", help="List generateContent-capable models available to GEMINI_API_KEY and exit")
+    parser.add_argument("--no-tts", action="store_true", help="Disable edge-tts voice playback for this run")
+    parser.add_argument("--tts-voice", default=None, help=f"edge-tts voice name override (default: {DEFAULT_TTS_VOICE})")
+    parser.add_argument("--tts-rate", default=None, help=f"edge-tts speech rate override (default: {DEFAULT_TTS_RATE})")
+    parser.add_argument("--tts-pitch", default=None, help=f"edge-tts pitch override (default: {DEFAULT_TTS_PITCH})")
+    parser.add_argument("--speak", metavar="TEXT", default=None, help="Synthesize and speak TEXT with edge-tts and exit")
     parser.add_argument("--no-rainmeter", action="store_true", help="Disable sending Rainmeter bangs")
     parser.add_argument("--check-metrics", metavar="KIND", default=None, help="Print local hardware metrics (SYSINFO/CPU/RAM/GPU/DISK/BATTERY) and exit")
     parser.add_argument("query", nargs="*", help="Prompt text for Fairy")
@@ -865,6 +1172,21 @@ def main(argv: list[str] | None = None) -> int:
         print(collect_hardware_metrics(args.check_metrics))
         return 0
 
+    if args.speak is not None:
+        ok = speak_text(
+            args.speak,
+            rainmeter_exe=args.rainmeter_exe,
+            ring_config=args.ring_config,
+            notify_rainmeter=not args.no_rainmeter,
+            voice=args.tts_voice,
+            rate=args.tts_rate,
+            pitch=args.tts_pitch,
+        )
+        if not ok:
+            print("[警告] 语音合成或播放失败，请确认已安装 edge-tts 且网络可用。", file=sys.stderr)
+            return 1
+        return 0
+
     query = " ".join(args.query).strip()
     if not query:
         if not args.no_rainmeter:
@@ -879,6 +1201,10 @@ def main(argv: list[str] | None = None) -> int:
         terminal_config=args.terminal_config,
         notify_rainmeter=not args.no_rainmeter,
         model=args.model,
+        tts_enabled=False if args.no_tts else None,
+        tts_voice=args.tts_voice,
+        tts_rate=args.tts_rate,
+        tts_pitch=args.tts_pitch,
     )
     if args.no_rainmeter:
         print(output)
