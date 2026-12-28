@@ -113,16 +113,29 @@ class CoreRingSkinTests(unittest.TestCase):
             "MeasureTime",
             "MeasureBreath",
             "MeasureFrameAngle",
-            "MeasureSpeakPhase",
-            "MeasureSpeechEnv",
-            "MeasureVoiceRaw",
-            "MeasureVoiceAmp",
+            "MeasureWavePhase",
+            "MeasureWaveGain",
+            "MeasureW0",
+            "MeasureW1",
+            "MeasureW2",
+            "MeasureW3",
+            "MeasureW4",
+            "MeasureRPupil",
+            "MeasureRCerulean",
+            "MeasureRWhiteIn",
+            "MeasureRWhiteOut",
+            "MeasureScleraGlowR",
+            "MeasureScleraGlowAlpha",
+            "MeasureOuterR",
+            "MeasureHaloR",
+            "MeasureHaloAlpha",
             "MeasureWave1",
             "MeasureWave2",
             "MeasureWave1Alpha",
             "MeasureWave2Alpha",
-            "MeasureHaloAlpha",
-            "MeasureVoiceInnerAlpha",
+            "MeasureOrbitR",
+            "MeasureOrbSize",
+            "MeasureOrbGlowR",
             "MeasureBlinkTick",
             "MeasureBlinkFrac",
             "MeasureUpperLidH",
@@ -137,7 +150,7 @@ class CoreRingSkinTests(unittest.TestCase):
             "MeasureWave1Alpha",
             "MeasureWave2Alpha",
             "MeasureHaloAlpha",
-            "MeasureVoiceInnerAlpha",
+            "MeasureScleraGlowAlpha",
             "MeasureHighlightAlpha",
             "MeasureHighlightBloomAlpha",
         ):
@@ -159,25 +172,29 @@ class CoreRingSkinTests(unittest.TestCase):
         self.assertEqual(canvas.get("Shape"), "Rectangle 0,0,260,280 | Fill Color 0,0,0,1 | StrokeWidth 0")
         self.assertIn("[MeasureToggleClick]", canvas.get("LeftMouseUpAction", ""))
         self.assertIn("[MeasureToggleThink]", canvas.get("MiddleMouseUpAction", ""))
-        self.assertIn("CurveTo", canvas.get("StarCorners", ""))
-        self.assertIn("ClosePath 1", canvas.get("StarCorners", ""))
 
         shape_entries = {k: v for k, v in canvas.items() if re.fullmatch(r"Shape\d*", k)}
         self.assertEqual(len(shape_entries), 20)
 
+        # Uncombined rounded square centered exactly at (130, 125) avoids Combine+Rotate pivot drift.
+        shape7 = canvas.get("Shape7", "")
+        self.assertTrue(shape7.startswith("Rectangle 77,72,106,106,10 "), f"Unexpected Shape7: {shape7}")
+        self.assertIn("Rotate [MeasureFrameAngle]", shape7)
+
         combine_shapes = [v for v in shape_entries.values() if v.startswith("Combine ")]
-        self.assertEqual(len(combine_shapes), 3)
-        self.assertTrue(any("| Union " in v for v in combine_shapes))
+        self.assertEqual(len(combine_shapes), 2)
         self.assertEqual(sum("| Intersect " in v for v in combine_shapes), 2)
 
         for key, value in shape_entries.items():
             if value.startswith("Combine "):
+                self.assertNotIn("Rotate", value, f"Combine+Rotate shifts pivot in Rainmeter ({key}): {value}")
                 self.assertNotIn("Fill ", value, f"Rainmeter ignores Fill on Combine line {key}: {value}")
                 self.assertNotIn("StrokeWidth", value, f"Rainmeter ignores StrokeWidth on Combine line {key}: {value}")
 
         status = section_dict(self.sections, "MeterStatusText")
         self.assertEqual(status.get("DynamicVariables"), "1")
         self.assertEqual(status.get("Text"), "#StatusText#")
+        self.assertEqual(status.get("StringEffect"), "Shadow")
 
 
 class TerminalSkinTests(unittest.TestCase):

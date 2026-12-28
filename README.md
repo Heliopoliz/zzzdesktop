@@ -56,7 +56,7 @@ ZZZ_Roskellia_Desktop/
 The eye widget (`Fairy_Core_Ring.ini`) renders Zenless Zone Zero's electric-blue Fairy H.D.D. Eye with 3 states:
 - **`0` — Standby:** Slow-rotating 4-point star frame, gentle breathing halo, drifting catchlight, and periodic blinking.
 - **`1` — Thinking:** Half-closed upper eyelid, faster frame rotation, and amber status text while waiting for Gemini.
-- **`2` — Speaking:** Wide-open eye pulsing on a multi-harmonic speech cadence with dual staggered expanding cyan sonic ripples.
+- **`2` — Speaking:** Wide-open eye with an outward-propagating, phase-lagged radial wave rippling sequentially from the pupil through each concentric ring (squishing and plumping the white sclera ring), a 45°/s clockwise 4-corner frame, an anchored ~4:30 specular orb, and subtle expanding outer ripples.
 
 Flow when submitting a prompt:
 1. Clicking the input bar in `Fairy_Terminal.ini` triggers `MeasureInput` (`ExecuteBatch 1-2`).
