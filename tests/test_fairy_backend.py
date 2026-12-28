@@ -1,4 +1,4 @@
-"""Unit tests for ZZZ_Roskellia_Desktop/@Resources/fairy_backend.py."""
+"""Unit tests for ZZZ_Desktop/@Resources/fairy_backend.py."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-BACKEND_PATH = REPO_ROOT / "ZZZ_Roskellia_Desktop" / "@Resources" / "fairy_backend.py"
+BACKEND_PATH = REPO_ROOT / "ZZZ_Desktop" / "@Resources" / "fairy_backend.py"
 
 
 def _load_backend():

@@ -1,4 +1,4 @@
-# Windows Setup Guide — ZZZ Roskellia Desktop & "Fairy" AI Assistant
+# Windows Setup Guide — ZZZ Desktop & "Fairy" AI Assistant
 
 > **Checkpoint 1** — Covers the interactive **Fairy H.D.D. Eye** (`CoreRing`), **Fairy Terminal** (`Terminal`), Gemini AI backend with automatic failover, `edge-tts` voice output, and safe local `[CMD:...]` actions.
 
@@ -40,7 +40,7 @@ cd zzzdesktop
 
 1. Open [github.com/Heliopoliz/zzzdesktop](https://github.com/Heliopoliz/zzzdesktop).
 2. Click **Code → Download ZIP** and extract it to a permanent folder (for example, `D:\zzzdesktop`).
-3. Open PowerShell inside the extracted folder (the one containing `README.md`, `requirements.txt`, and `ZZZ_Roskellia_Desktop\`).
+3. Open PowerShell inside the extracted folder (the one containing `README.md`, `requirements.txt`, and `ZZZ_Desktop\`).
 
 ---
 
@@ -58,7 +58,7 @@ This installs:
 - `edge-tts` — Free neural TTS voice output (requires internet; no `ffmpeg` needed).
 
 > **Using a virtual environment or custom Python install?**  
-> Open `ZZZ_Roskellia_Desktop\@Resources\Variables.inc` and set `PythonExe=` to the full path of that environment's `pythonw.exe` (for example, `PythonExe=D:\zzzdesktop\.venv\Scripts\pythonw.exe`).
+> Open `ZZZ_Desktop\@Resources\Variables.inc` and set `PythonExe=` to the full path of that environment's `pythonw.exe` (for example, `PythonExe=D:\zzzdesktop\.venv\Scripts\pythonw.exe`).
 
 ---
 
@@ -86,7 +86,7 @@ Testing from PowerShell first makes it obvious if a key, dependency, or network 
 ### 4a. Offline hardware metrics
 
 ```powershell
-python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --check-metrics SYSINFO
+python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --check-metrics SYSINFO
 ```
 
 Expected output starts with `[SYS] CPU: ... | RAM: ... | DISK: ...`.
@@ -94,7 +94,7 @@ Expected output starts with `[SYS] CPU: ... | RAM: ... | DISK: ...`.
 ### 4b. Neural voice output (`edge-tts`)
 
 ```powershell
-python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --speak "神经连接已建立，欢迎回来，绳匠。"
+python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --speak "神经连接已建立，欢迎回来，绳匠。"
 ```
 
 You should hear Fairy speak the line aloud using `zh-CN-XiaoxiaoNeural`.
@@ -102,7 +102,7 @@ You should hear Fairy speak the line aloud using `zh-CN-XiaoxiaoNeural`.
 ### 4c. Live Gemini AI + timing diagnostics
 
 ```powershell
-python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose "你好，汇报当前状态"
+python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose "你好，汇报当前状态"
 ```
 
 - Default model: `gemini-4-hydrogen` with `thinking_level=low` (tuned for snappy replies).
@@ -110,7 +110,7 @@ python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts
 - `--verbose` prints `[fairy]` diagnostics (SDK version, model chain, per-attempt latency, `thoughts_tokens`, `output_tokens`) to `stderr`.
 - To list every model your API key can access:
   ```powershell
-  python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --list-models
+  python ZZZ_Desktop\@Resources\fairy_backend.py --list-models
   ```
 
 ---
@@ -126,8 +126,8 @@ This links Rainmeter directly to your repo so future `git pull` updates apply on
 ```powershell
 $docsDir  = [Environment]::GetFolderPath("MyDocuments")
 $skinsDir = Join-Path $docsDir "Rainmeter\Skins"
-$target   = Join-Path $skinsDir "ZZZ_Roskellia_Desktop"
-$source   = (Resolve-Path ".\ZZZ_Roskellia_Desktop").Path
+$target   = Join-Path $skinsDir "ZZZ_Desktop"
+$source   = (Resolve-Path ".\ZZZ_Desktop").Path
 
 New-Item -ItemType Directory -Force -Path $skinsDir | Out-Null
 cmd /c mklink /J "$target" "$source"
@@ -138,10 +138,10 @@ cmd /c mklink /J "$target" "$source"
 ```powershell
 $docsDir  = [Environment]::GetFolderPath("MyDocuments")
 $skinsDir = Join-Path $docsDir "Rainmeter\Skins"
-$target   = Join-Path $skinsDir "ZZZ_Roskellia_Desktop"
+$target   = Join-Path $skinsDir "ZZZ_Desktop"
 
 New-Item -ItemType Directory -Force -Path $skinsDir | Out-Null
-Copy-Item -Recurse -Force ".\ZZZ_Roskellia_Desktop" "$target"
+Copy-Item -Recurse -Force ".\ZZZ_Desktop" "$target"
 ```
 
 > **Portable Rainmeter install?**  
@@ -154,11 +154,11 @@ Copy-Item -Recurse -Force ".\ZZZ_Roskellia_Desktop" "$target"
 The suite looks sharpest with geometric/futuristic fonts. Drop any `.ttf` or `.otf` files into:
 
 ```text
-ZZZ_Roskellia_Desktop\@Resources\Fonts\
+ZZZ_Desktop\@Resources\Fonts\
 ```
 
 Recommended fonts:
-- **Orbitron** (display headers & faction labels)
+- **Orbitron** (display headers & status labels)
 - **Rajdhani** (geometric UI labels)
 - **Source Han Sans SC** (Chinese typography)
 
@@ -171,8 +171,8 @@ Rainmeter loads fonts in `@Resources\Fonts\` automatically when the skin loads �
 1. **Restart Rainmeter** (if it was already running before `setx GEMINI_API_KEY`).
 2. Right-click the Rainmeter droplet icon in the system tray → **Refresh all**.
 3. Click **Manage** in the tray menu and load **both** configs:
-   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
-   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
+   - `ZZZ_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
+   - `ZZZ_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
 4. Drag the **Fairy Eye** and **Terminal** anywhere on your desktop.
 
 > **Why are they in separate subfolders (`CoreRing/` and `Terminal/`)?**  
@@ -220,7 +220,7 @@ setx FAIRY_MODEL "gemini-helium"
 
 ### Add Custom Launchable Apps
 
-Edit `ZZZ_Roskellia_Desktop\@Resources\fairy_apps.json` (commands run with `shell=False`; unsafe characters are rejected):
+Edit `ZZZ_Desktop\@Resources\fairy_apps.json` (commands run with `shell=False`; unsafe characters are rejected):
 
 ```json
 {
@@ -256,5 +256,5 @@ Then right-click Rainmeter's tray icon → **Refresh all**.
 | `503 UNAVAILABLE` / high demand or slow replies | New free-tier Gemini models (`gemini-helium`, `gemini-3.8-flash`) spike under load. Keep the default `gemini-4-hydrogen` (`thinking_level=low`) with fallback to `gemini-3.5-flash-lite`. Run with `--verbose` to check per-model latency and `thoughts_tokens`. Also avoid clicking inside PowerShell while a command runs (QuickEdit pauses output until you press Enter). |
 | `404 NOT_FOUND` on a model name | That model may be retired for your key (e.g., `gemini-2.5-flash`). Run `--list-models` and clear any old `FAIRY_MODEL` override. |
 | Fairy replies in text, but no voice plays | Verify `edge-tts` is installed (`python -m pip install -r requirements.txt`), confirm internet access, and run Step 4b (`--speak`). If offline, Fairy automatically falls back to timed visual Speaking animation. |
-| Typing in the Terminal and pressing Enter does nothing | Rainmeter may not find `pythonw.exe` on `PATH`. Run `where.exe pythonw` in PowerShell, then put the full path into `PythonExe=` inside `ZZZ_Roskellia_Desktop\@Resources\Variables.inc` and refresh Rainmeter. |
-| `fairy_output.txt` is missing after cloning | Normal — `ZZZ_Roskellia_Desktop/@Resources/fairy_output.txt` is created automatically on your first query and intentionally ignored by Git. |
+| Typing in the Terminal and pressing Enter does nothing | Rainmeter may not find `pythonw.exe` on `PATH`. Run `where.exe pythonw` in PowerShell, then put the full path into `PythonExe=` inside `ZZZ_Desktop\@Resources\Variables.inc` and refresh Rainmeter. |
+| `fairy_output.txt` is missing after cloning | Normal — `ZZZ_Desktop/@Resources/fairy_output.txt` is created automatically on your first query and intentionally ignored by Git. |

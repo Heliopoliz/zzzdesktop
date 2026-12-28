@@ -1,5 +1,5 @@
 ; ============================================================================
-; ZZZ Roskellia Desktop - Shared Theme & Cross-Skin Variables
+; ZZZ Desktop - Shared Theme & Cross-Skin Variables
 ; ============================================================================
 
 [Variables]

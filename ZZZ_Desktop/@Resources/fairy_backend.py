@@ -1,4 +1,4 @@
-"""Backend AI assistant and safe local command bridge for ZZZ Roskellia Desktop."""
+"""Backend AI assistant and safe local command bridge for ZZZ Desktop."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ DEFAULT_THINKING_LEVEL = "low"
 DEFAULT_HTTP_TIMEOUT_MS = 20000
 VALID_THINKING_LEVELS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
 RETRYABLE_HTTP_CODE_PATTERN = re.compile(r"\b(?:429|503|504)\b")
-DEFAULT_RING_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing"
-DEFAULT_TERMINAL_CONFIG = r"ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal"
+DEFAULT_RING_CONFIG = r"ZZZ_Desktop\04_Fairy_Terminal\CoreRing"
+DEFAULT_TERMINAL_CONFIG = r"ZZZ_Desktop\04_Fairy_Terminal\Terminal"
 MAX_COMMANDS_PER_REPLY = 3
 
 DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
@@ -1397,7 +1397,7 @@ def ask_fairy(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="ZZZ Roskellia Desktop Fairy AI backend")
+    parser = argparse.ArgumentParser(description="ZZZ Desktop Fairy AI backend")
     parser.add_argument("--rainmeter-exe", default=None, help="Path to Rainmeter.exe")
     parser.add_argument("--ring-config", default=DEFAULT_RING_CONFIG, help="Rainmeter config name for Fairy_Core_Ring.ini")
     parser.add_argument("--terminal-config", default=DEFAULT_TERMINAL_CONFIG, help="Rainmeter config name for Fairy_Terminal.ini")

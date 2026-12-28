@@ -1,4 +1,4 @@
-"""Structural and Rainmeter-syntax sanity tests for ZZZ_Roskellia_Desktop skins."""
+"""Structural and Rainmeter-syntax sanity tests for ZZZ_Desktop skins."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import re
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SUITE_ROOT = REPO_ROOT / "ZZZ_Roskellia_Desktop"
+SUITE_ROOT = REPO_ROOT / "ZZZ_Desktop"
 RESOURCES_DIR = SUITE_ROOT / "@Resources"
 CORE_RING_INI = SUITE_ROOT / "04_Fairy_Terminal" / "CoreRing" / "Fairy_Core_Ring.ini"
 TERMINAL_INI = SUITE_ROOT / "04_Fairy_Terminal" / "Terminal" / "Fairy_Terminal.ini"

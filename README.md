@@ -1,6 +1,6 @@
-# ZZZ Roskellia Desktop & "Fairy" AI Assistant
+# ZZZ Desktop & "Fairy" AI Assistant
 
-Zenless Zone Zero (绝区零) — **Roskellia (罗斯凯莉法)** faction themed Windows desktop suite built with native **Rainmeter** Direct2D vector skins and a **Python** Gemini API backend (`google-genai`).
+Zenless Zone Zero (绝区零) themed Windows desktop suite built with native **Rainmeter** Direct2D vector skins and a **Python** Gemini API backend (`google-genai`).
 
 > **New here?** Follow the step-by-step **[Windows Setup Guide (`SETUP.md`)](SETUP.md)** to install and test everything in about 5 minutes (handles OneDrive `Documents`, `setx` reload, `edge-tts` voice, and troubleshooting).
 
@@ -18,7 +18,7 @@ Zenless Zone Zero (绝区零) — **Roskellia (罗斯凯莉法)** faction themed
 ## Directory Structure
 
 ```text
-ZZZ_Roskellia_Desktop/
+ZZZ_Desktop/
 ├── @Resources/
 │   ├── Fonts/                  # Optional custom .ttf/.otf fonts (auto-loaded by Rainmeter)
 │   ├── Variables.inc           # Shared RGBA colors, typography, chamfer metrics, config names
@@ -36,17 +36,17 @@ ZZZ_Roskellia_Desktop/
 ```
 
 > **Why sibling subfolders under `04_Fairy_Terminal/`?**  
-> Rainmeter only allows one active `.ini` file per config directory. Placing `Fairy_Core_Ring.ini` and `Fairy_Terminal.ini` in `CoreRing/` and `Terminal/` lets both skins stay loaded simultaneously while still sharing `#@#` (`ZZZ_Roskellia_Desktop\@Resources\`).
+> Rainmeter only allows one active `.ini` file per config directory. Placing `Fairy_Core_Ring.ini` and `Fairy_Terminal.ini` in `CoreRing/` and `Terminal/` lets both skins stay loaded simultaneously while still sharing `#@#` (`ZZZ_Desktop\@Resources\`).
 
 ## Quick Start (Windows)
 
 For full walkthroughs, ZIP install, font tips, and troubleshooting, see **[`SETUP.md`](SETUP.md)**.
 
-1. Link (or copy) `ZZZ_Roskellia_Desktop` into your Rainmeter skins folder (works with OneDrive-redirected `Documents` too):
+1. Link (or copy) `ZZZ_Desktop` into your Rainmeter skins folder (works with OneDrive-redirected `Documents` too):
    ```powershell
    $skinsDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Rainmeter\Skins"
    New-Item -ItemType Directory -Force -Path $skinsDir | Out-Null
-   cmd /c mklink /J (Join-Path $skinsDir "ZZZ_Roskellia_Desktop") (Resolve-Path ".\ZZZ_Roskellia_Desktop").Path
+   cmd /c mklink /J (Join-Path $skinsDir "ZZZ_Desktop") (Resolve-Path ".\ZZZ_Desktop").Path
    ```
 2. Install Python dependencies (Python 3.10+ recommended):
    ```powershell
@@ -58,19 +58,19 @@ For full walkthroughs, ZIP install, font tips, and troubleshooting, see **[`SETU
    ```
    The backend defaults to `gemini-4-hydrogen` with `thinking_level=low` (fast chat), a `20s` per-model timeout (`FAIRY_HTTP_TIMEOUT_MS`), single-attempt SDK retries for fast failover, and automatic fallback to `gemini-3.5-flash-lite` on `429`/`503`/`504`/timeout spikes (omitting `temperature` on Gemini 4 models per Google's migration guide). To inspect or override settings:
    ```powershell
-   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --list-models
-   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose "你好"
-   python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-helium --fallback-models gemini-4-hydrogen,gemini-3.5-flash-lite "你好"
+   python ZZZ_Desktop\@Resources\fairy_backend.py --list-models
+   python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose "你好"
+   python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --model gemini-helium --fallback-models gemini-4-hydrogen,gemini-3.5-flash-lite "你好"
    # Or persist overrides across Rainmeter runs (restart Rainmeter after setx):
    setx FAIRY_MODEL "gemini-4-hydrogen"
    setx FAIRY_THINKING_LEVEL "low"                                      # minimal|low|medium|high|xhigh|default
    setx FAIRY_FALLBACK_MODELS "gemini-4-hydrogen,gemini-3.5-flash-lite" # or "none" to disable
    setx FAIRY_HTTP_TIMEOUT_MS "20000"                                   # per-model timeout in ms (min 1000)
    ```
-4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Roskellia_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
+4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
 5. Refresh Rainmeter and load both skins:
-   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
-   - `ZZZ_Roskellia_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
+   - `ZZZ_Desktop\04_Fairy_Terminal\CoreRing\Fairy_Core_Ring.ini`
+   - `ZZZ_Desktop\04_Fairy_Terminal\Terminal\Fairy_Terminal.ini`
 
 ## Cross-Skin State Linking (`IsThinking` / Fairy Eye States)
 
@@ -96,10 +96,10 @@ Flow when submitting a prompt:
 
 ```powershell
 # Standalone voice test (no Gemini call)
-python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --speak "系统启动完毕，欢迎回来，绳匠。"
+python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --speak "系统启动完毕，欢迎回来，绳匠。"
 
 # Mute a single run
-python ZZZ_Roskellia_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts "汇报当前系统负载"
+python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts "汇报当前系统负载"
 
 # Optional persistent tuning (restart Rainmeter after setx)
 setx FAIRY_TTS "edge"                      # set to "off" to disable globally
@@ -122,14 +122,14 @@ Fairy's persona can append up to 3 `[CMD:...]` tags to a reply. The backend stri
 
 Quick CLI check:
 ```bash
-python ZZZ_Roskellia_Desktop/@Resources/fairy_backend.py --no-rainmeter --check-metrics SYSINFO
+python ZZZ_Desktop/@Resources/fairy_backend.py --no-rainmeter --check-metrics SYSINFO
 ```
 
 ### Allowlisted Applications
 Built-in aliases (English & Chinese):
 `notepad`/`记事本`, `calc`/`calculator`/`计算器`, `explorer`/`资源管理器`/`文件资源管理器`/`文件管理器`, `taskmgr`/`任务管理器`, `mspaint`/`paint`/`画图`, `terminal`/`wt`/`终端`, `settings`/`设置`/`系统设置`, `snip`/`snippingtool`/`截图`/`截图工具`, `edge`/`msedge`/`浏览器`, `chrome`/`谷歌`/`谷歌浏览器`, `firefox`/`火狐`/`火狐浏览器`, `vscode`/`code`/`vs code`, `steam`, `discord`, `spotify`, `wechat`/`微信`, `qq`.
 
-To add custom applications safely, edit `ZZZ_Roskellia_Desktop/@Resources/fairy_apps.json`:
+To add custom applications safely, edit `ZZZ_Desktop/@Resources/fairy_apps.json`:
 ```json
 {
   "apps": {
