@@ -50,6 +50,12 @@ FAIRY_PERSONA = """
 - 查询硬件状态时附带：[CMD:SYSINFO]、[CMD:CPU]、[CMD:RAM]、[CMD:GPU]、[CMD:DISK] 或 [CMD:BATTERY]。
 """.strip()
 
+DEFAULT_AUDIO_PROMPT = (
+    "请听取主人的这段语音指令（可能为中文、英文或中英混合），"
+    "直接以Fairy的身份简洁回复并在需要时附带[CMD:...]标签。"
+    "如果语音听不清或只是背景噪音，请简洁提示主人再说一遍。"
+)
+
 BUILTIN_METRICS_ALIASES: dict[str, str] = {
     "sysinfo": "SYSINFO",
     "system": "SYSINFO",
@@ -293,6 +299,20 @@ def notify_rainmeter_terminal(
     if not exe or not terminal_config:
         return
     send_rainmeter_bang(exe, "!CommandMeasure", "MeasureFairyReply", "Update", terminal_config)
+
+
+def notify_rainmeter_voice_state(
+    rainmeter_exe: str | None,
+    terminal_config: str | None,
+    *,
+    wake_active: bool,
+) -> None:
+    """Update WakeActive button state on the Fairy Terminal skin."""
+    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
+    if not exe or not terminal_config:
+        return
+    send_rainmeter_bang(exe, "!SetVariable", "WakeActive", "1" if wake_active else "0", terminal_config)
+    send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureWakeState", terminal_config)
 
 
 def notify_rainmeter_ring(
@@ -1157,6 +1177,22 @@ def _build_generate_config(
         return kwargs
 
 
+def _build_audio_contents(
+    audio_bytes: bytes,
+    prompt: str | None = None,
+    *,
+    mime_type: str = "audio/wav",
+) -> list[Any]:
+    """Build multimodal contents payload for Gemini native audio input."""
+    prompt_text = (prompt or "").strip() or DEFAULT_AUDIO_PROMPT
+    try:
+        from google.genai import types
+
+        return [types.Part.from_bytes(data=audio_bytes, mime_type=mime_type), prompt_text]
+    except ImportError:
+        return [{"mime_type": mime_type, "data": audio_bytes}, prompt_text]
+
+
 def resolve_model_name(explicit_model: str | None = None) -> str:
     """Resolve Gemini model ID from explicit argument, FAIRY_MODEL env var, or DEFAULT_MODEL."""
     raw = (explicit_model or "").strip() or os.environ.get("FAIRY_MODEL", "").strip() or DEFAULT_MODEL
@@ -1259,9 +1295,10 @@ def list_available_models(client: Any | None = None) -> list[str]:
     return sorted(models)
 
 
-def ask_fairy(
-    user_input: str,
+def _execute_fairy_contents(
+    contents: Any | None,
     *,
+    empty_warning: str,
     output_path: Path | None = None,
     rainmeter_exe: str | None = None,
     ring_config: str | None = DEFAULT_RING_CONFIG,
@@ -1282,17 +1319,16 @@ def ask_fairy(
     audio_player: Callable[..., bool] | None = None,
     verbose: bool = False,
 ) -> str:
-    """Query Gemini as Fairy, handle safe [CMD:...] tags, write output, speak, and sync UI state."""
+    """Shared Gemini execution, safe [CMD:...] handling, output write, TTS, and UI sync."""
     target_output = Path(output_path) if output_path is not None else DEFAULT_OUTPUT_PATH
     token_path = Path(speech_token_path) if speech_token_path is not None else DEFAULT_SPEECH_TOKEN_PATH
     token = claim_speech_token(token_path)
-    query = user_input.strip()
     result_text = ""
     succeeded = False
 
     try:
-        if not query:
-            result_text = "[警告] 未检测到有效指令，请重新输入。"
+        if contents is None:
+            result_text = empty_warning
         else:
             active_client = client
             if active_client is None:
@@ -1325,7 +1361,7 @@ def ask_fairy(
                 try:
                     response = active_client.models.generate_content(
                         model=active_model,
-                        contents=query,
+                        contents=contents,
                         config=config,
                     )
                     elapsed = time.monotonic() - started
@@ -1396,6 +1432,123 @@ def ask_fairy(
     return result_text
 
 
+def ask_fairy(
+    user_input: str,
+    *,
+    output_path: Path | None = None,
+    rainmeter_exe: str | None = None,
+    ring_config: str | None = DEFAULT_RING_CONFIG,
+    terminal_config: str | None = DEFAULT_TERMINAL_CONFIG,
+    notify_rainmeter: bool = True,
+    client: Any | None = None,
+    model: str | None = None,
+    fallback_models: list[str] | tuple[str, ...] | None = None,
+    thinking_level: str | None = None,
+    custom_apps: dict[str, list[str]] | None = None,
+    launcher: Callable[[list[str]], Any] | None = None,
+    tts_enabled: bool | None = None,
+    tts_voice: str | None = None,
+    tts_rate: str | None = None,
+    tts_pitch: str | None = None,
+    speech_token_path: Path | None = None,
+    tts_synthesizer: Callable[..., bool] | None = None,
+    audio_player: Callable[..., bool] | None = None,
+    verbose: bool = False,
+) -> str:
+    """Query Gemini as Fairy, handle safe [CMD:...] tags, write output, speak, and sync UI state."""
+    query = user_input.strip()
+    return _execute_fairy_contents(
+        query or None,
+        empty_warning="[警告] 未检测到有效指令，请重新输入。",
+        output_path=output_path,
+        rainmeter_exe=rainmeter_exe,
+        ring_config=ring_config,
+        terminal_config=terminal_config,
+        notify_rainmeter=notify_rainmeter,
+        client=client,
+        model=model,
+        fallback_models=fallback_models,
+        thinking_level=thinking_level,
+        custom_apps=custom_apps,
+        launcher=launcher,
+        tts_enabled=tts_enabled,
+        tts_voice=tts_voice,
+        tts_rate=tts_rate,
+        tts_pitch=tts_pitch,
+        speech_token_path=speech_token_path,
+        tts_synthesizer=tts_synthesizer,
+        audio_player=audio_player,
+        verbose=verbose,
+    )
+
+
+def ask_fairy_audio(
+    audio_bytes: bytes,
+    *,
+    mime_type: str = "audio/wav",
+    prompt: str | None = None,
+    output_path: Path | None = None,
+    rainmeter_exe: str | None = None,
+    ring_config: str | None = DEFAULT_RING_CONFIG,
+    terminal_config: str | None = DEFAULT_TERMINAL_CONFIG,
+    notify_rainmeter: bool = True,
+    client: Any | None = None,
+    model: str | None = None,
+    fallback_models: list[str] | tuple[str, ...] | None = None,
+    thinking_level: str | None = None,
+    custom_apps: dict[str, list[str]] | None = None,
+    launcher: Callable[[list[str]], Any] | None = None,
+    tts_enabled: bool | None = None,
+    tts_voice: str | None = None,
+    tts_rate: str | None = None,
+    tts_pitch: str | None = None,
+    speech_token_path: Path | None = None,
+    tts_synthesizer: Callable[..., bool] | None = None,
+    audio_player: Callable[..., bool] | None = None,
+    verbose: bool = False,
+) -> str:
+    """Send raw audio bytes to Gemini natively as Fairy, run [CMD:...] tags, speak, and sync UI."""
+    contents = (
+        _build_audio_contents(audio_bytes, prompt=prompt, mime_type=mime_type)
+        if audio_bytes
+        else None
+    )
+    return _execute_fairy_contents(
+        contents,
+        empty_warning="[警告] 未采集到有效语音，请重试。",
+        output_path=output_path,
+        rainmeter_exe=rainmeter_exe,
+        ring_config=ring_config,
+        terminal_config=terminal_config,
+        notify_rainmeter=notify_rainmeter,
+        client=client,
+        model=model,
+        fallback_models=fallback_models,
+        thinking_level=thinking_level,
+        custom_apps=custom_apps,
+        launcher=launcher,
+        tts_enabled=tts_enabled,
+        tts_voice=tts_voice,
+        tts_rate=tts_rate,
+        tts_pitch=tts_pitch,
+        speech_token_path=speech_token_path,
+        tts_synthesizer=tts_synthesizer,
+        audio_player=audio_player,
+        verbose=verbose,
+    )
+
+
+def _infer_audio_mime_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".mp3":
+        return "audio/mpeg"
+    if suffix == ".ogg":
+        return "audio/ogg"
+    if suffix == ".flac":
+        return "audio/flac"
+    return "audio/wav"
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="ZZZ Desktop Fairy AI backend")
     parser.add_argument("--rainmeter-exe", default=None, help="Path to Rainmeter.exe")
@@ -1405,6 +1558,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=None, help=f"Gemini model ID override (defaults to FAIRY_MODEL env var or {DEFAULT_MODEL})")
     parser.add_argument("--fallback-models", default=None, help="Comma-separated fallback model IDs on 503/429 (or 'none' to disable)")
     parser.add_argument("--thinking-level", default=None, help=f"Thinking level: minimal|low|medium|high|xhigh|default (defaults to FAIRY_THINKING_LEVEL or {DEFAULT_THINKING_LEVEL})")
+    parser.add_argument("--audio-file", metavar="PATH", default=None, help="Send a WAV/MP3 audio file to Fairy instead of text query")
     parser.add_argument("--list-models", action="store_true", help="List generateContent-capable models available to GEMINI_API_KEY and exit")
     parser.add_argument("--no-tts", action="store_true", help="Disable edge-tts voice playback for this run")
     parser.add_argument("--tts-voice", default=None, help=f"edge-tts voice name override (default: {DEFAULT_TTS_VOICE})")
@@ -1455,17 +1609,46 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
+    fallback_models = (
+        _parse_fallback_models_str(args.fallback_models)
+        if args.fallback_models is not None
+        else None
+    )
+
+    if args.audio_file is not None:
+        audio_path = Path(args.audio_file)
+        try:
+            audio_bytes = audio_path.read_bytes()
+        except OSError as exc:
+            print(f"[警告] 无法读取音频文件 {audio_path}：{exc}", file=sys.stderr)
+            return 1
+        output = ask_fairy_audio(
+            audio_bytes,
+            mime_type=_infer_audio_mime_type(audio_path),
+            output_path=Path(args.output),
+            rainmeter_exe=args.rainmeter_exe,
+            ring_config=args.ring_config,
+            terminal_config=args.terminal_config,
+            notify_rainmeter=not args.no_rainmeter,
+            model=args.model,
+            fallback_models=fallback_models,
+            thinking_level=args.thinking_level,
+            tts_enabled=False if args.no_tts else None,
+            tts_voice=args.tts_voice,
+            tts_rate=args.tts_rate,
+            tts_pitch=args.tts_pitch,
+            verbose=args.verbose,
+        )
+        if args.no_rainmeter:
+            print(output)
+        return 0
+
     query = " ".join(args.query).strip()
     if not query:
         if not args.no_rainmeter:
             notify_rainmeter_done(args.rainmeter_exe, args.ring_config, args.terminal_config)
         return 0
 
-    fallback_models = (
-        _parse_fallback_models_str(args.fallback_models)
-        if args.fallback_models is not None
-        else None
-    )
     output = ask_fairy(
         query,
         output_path=Path(args.output),

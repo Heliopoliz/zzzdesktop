@@ -1023,5 +1023,189 @@ class DiagnosticsAndFailoverTests(unittest.TestCase):
             self.assertTrue(mock_ask.call_args.kwargs["verbose"])
 
 
+class AudioInputTests(unittest.TestCase):
+    def test_build_audio_contents_dict_fallback_and_sdk_part(self):
+        payload = b"RIFFfakewav"
+        contents = backend._build_audio_contents(payload, mime_type="audio/wav")
+        self.assertEqual(len(contents), 2)
+        self.assertEqual(contents[0], {"mime_type": "audio/wav", "data": payload})
+        self.assertEqual(contents[1], backend.DEFAULT_AUDIO_PROMPT)
+
+        custom = backend._build_audio_contents(payload, prompt="custom prompt", mime_type="audio/mpeg")
+        self.assertEqual(custom, [{"mime_type": "audio/mpeg", "data": payload}, "custom prompt"])
+
+        class _FakePart:
+            @classmethod
+            def from_bytes(cls, *, data, mime_type):
+                return ("SDK_PART", data, mime_type)
+
+        fake_types = SimpleNamespace(Part=_FakePart)
+        fake_genai = SimpleNamespace(types=fake_types)
+        fake_google = SimpleNamespace(genai=fake_genai)
+        with mock.patch.dict(
+            sys.modules,
+            {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types},
+        ):
+            sdk_contents = backend._build_audio_contents(payload, mime_type="audio/wav")
+        self.assertEqual(sdk_contents[0], ("SDK_PART", payload, "audio/wav"))
+        self.assertEqual(sdk_contents[1], backend.DEFAULT_AUDIO_PROMPT)
+
+    def test_ask_fairy_audio_valid_wav_runs_cmd_tts_and_syncs_rainmeter(self):
+        fake_client = _FakeClient(reply_text="了解，绳匠。已启动记事本。[CMD:notepad]")
+        launched: list[list[str]] = []
+        synth_calls: list[str] = []
+
+        def fake_synth(text, out_mp3, **_kw):
+            synth_calls.append(text)
+            Path(out_mp3).write_bytes(b"ID3fake")
+            return True
+
+        def fake_player(audio_path, *, is_superseded=None):
+            self.assertTrue(Path(audio_path).is_file())
+            self.assertFalse(is_superseded())
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            exe = r"C:\Program Files\Rainmeter\Rainmeter.exe"
+            with mock.patch.object(backend, "send_rainmeter_bang", return_value=True) as mock_bang:
+                result = backend.ask_fairy_audio(
+                    b"RIFF\x00\x00\x00\x00WAVE",
+                    output_path=out_path,
+                    rainmeter_exe=exe,
+                    ring_config=backend.DEFAULT_RING_CONFIG,
+                    terminal_config=backend.DEFAULT_TERMINAL_CONFIG,
+                    client=fake_client,
+                    custom_apps={},
+                    launcher=launched.append,
+                    tts_enabled=True,
+                    speech_token_path=token_path,
+                    tts_synthesizer=fake_synth,
+                    audio_player=fake_player,
+                )
+
+            self.assertEqual(launched, [["notepad.exe"]])
+            self.assertIn("了解，绳匠。已启动记事本。", result)
+            self.assertIn("[EXEC] 已启动: notepad", result)
+            self.assertNotIn("[CMD:", result)
+            self.assertEqual(synth_calls, ["了解，绳匠。已启动记事本。"])
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+
+            sent_contents = fake_client.models.calls[0]["contents"]
+            self.assertIsInstance(sent_contents, list)
+            self.assertEqual(sent_contents[0]["mime_type"], "audio/wav")
+            self.assertEqual(sent_contents[0]["data"], b"RIFF\x00\x00\x00\x00WAVE")
+
+            self.assertEqual(
+                mock_bang.call_args_list,
+                [
+                    mock.call(exe, "!CommandMeasure", "MeasureFairyReply", "Update", backend.DEFAULT_TERMINAL_CONFIG),
+                    mock.call(exe, "!SetVariable", "SpeakTicks", str(backend.SPEAK_SAFETY_TICKS), backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!SetVariable", "IsThinking", "2", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!UpdateMeasure", "MeasureFairyState", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!SetVariable", "SpeakTicks", "0", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!SetVariable", "IsThinking", "0", backend.DEFAULT_RING_CONFIG),
+                    mock.call(exe, "!UpdateMeasure", "MeasureFairyState", backend.DEFAULT_RING_CONFIG),
+                ],
+            )
+
+    def test_ask_fairy_audio_empty_bytes_writes_warning_and_resets_standby(self):
+        fake_client = _FakeClient(reply_text="should not be called")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            with (
+                mock.patch.object(backend, "notify_rainmeter_terminal") as mock_term,
+                mock.patch.object(backend, "notify_rainmeter_ring") as mock_ring,
+            ):
+                result = backend.ask_fairy_audio(
+                    b"",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                    speech_token_path=token_path,
+                )
+
+            self.assertEqual(fake_client.models.calls, [])
+            self.assertEqual(result, "[警告] 未采集到有效语音，请重试。")
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+            mock_term.assert_called_once()
+            mock_ring.assert_called_once()
+            self.assertEqual(mock_ring.call_args.kwargs["state"], 0)
+            self.assertEqual(mock_ring.call_args.kwargs["speak_ticks"], 0)
+
+    def test_ask_fairy_audio_fallback_on_503(self):
+        fake_client = _FakeClient(
+            outcomes={
+                "gemini-4-hydrogen": RuntimeError("503 UNAVAILABLE"),
+                "gemini-3.5-flash-lite": "语音指令已确认，绳匠。",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            with mock.patch.dict(os.environ, {}, clear=True):
+                result = backend.ask_fairy_audio(
+                    b"RIFFdata",
+                    output_path=out_path,
+                    notify_rainmeter=False,
+                    client=fake_client,
+                    tts_enabled=False,
+                    speech_token_path=token_path,
+                )
+
+        self.assertEqual(result, "语音指令已确认，绳匠。")
+        self.assertEqual(
+            [call["model"] for call in fake_client.models.calls],
+            ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+        )
+
+    def test_notify_rainmeter_voice_state_sends_wake_active_bangs(self):
+        exe = r"C:\Program Files\Rainmeter\Rainmeter.exe"
+        with mock.patch.object(backend, "send_rainmeter_bang", return_value=True) as mock_bang:
+            backend.notify_rainmeter_voice_state(exe, backend.DEFAULT_TERMINAL_CONFIG, wake_active=True)
+            backend.notify_rainmeter_voice_state(exe, backend.DEFAULT_TERMINAL_CONFIG, wake_active=False)
+
+        self.assertEqual(
+            mock_bang.call_args_list,
+            [
+                mock.call(exe, "!SetVariable", "WakeActive", "1", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!UpdateMeasure", "MeasureWakeState", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!SetVariable", "WakeActive", "0", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!UpdateMeasure", "MeasureWakeState", backend.DEFAULT_TERMINAL_CONFIG),
+            ],
+        )
+
+    def test_cli_audio_file_success_mime_inference_and_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = Path(tmp) / "cmd.wav"
+            mp3_path = Path(tmp) / "cmd.mp3"
+            wav_path.write_bytes(b"RIFFwav")
+            mp3_path.write_bytes(b"ID3mp3")
+
+            out_buf = io.StringIO()
+            with (
+                mock.patch.object(backend, "ask_fairy_audio", return_value="语音已收到。") as mock_audio,
+                contextlib.redirect_stdout(out_buf),
+            ):
+                rc = backend.main(["--no-rainmeter", "--audio-file", str(wav_path)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out_buf.getvalue().strip(), "语音已收到。")
+            self.assertEqual(mock_audio.call_args.args[0], b"RIFFwav")
+            self.assertEqual(mock_audio.call_args.kwargs["mime_type"], "audio/wav")
+
+            with mock.patch.object(backend, "ask_fairy_audio", return_value="MP3收到。") as mock_mp3:
+                rc_mp3 = backend.main(["--no-rainmeter", "--audio-file", str(mp3_path)])
+            self.assertEqual(rc_mp3, 0)
+            self.assertEqual(mock_mp3.call_args.kwargs["mime_type"], "audio/mpeg")
+
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc_missing = backend.main(["--no-rainmeter", "--audio-file", str(Path(tmp) / "missing.wav")])
+            self.assertEqual(rc_missing, 1)
+            self.assertIn("无法读取音频文件", err_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ class SuiteStructureTests(unittest.TestCase):
             RESOURCES_DIR / "Fonts" / "README.txt",
             RESOURCES_DIR / "Variables.inc",
             RESOURCES_DIR / "fairy_backend.py",
+            RESOURCES_DIR / "fairy_voice.py",
             RESOURCES_DIR / "fairy_apps.json",
             SUITE_ROOT / "01_SystemMonitor" / ".gitkeep",
             SUITE_ROOT / "02_Clock_Weather" / ".gitkeep",
@@ -243,6 +244,45 @@ class TerminalSkinTests(unittest.TestCase):
         self.assertIn('"#@#fairy_backend.py"', cmd2)
         self.assertIn('"[MeasureInput]"', cmd2)
         self.assertNotIn('"#UserInput#"', cmd2)
+
+    def test_voice_controls_and_wake_state(self):
+        variables = section_dict(self.sections, "Variables")
+        self.assertEqual(variables.get("WakeActive"), "0")
+        self.assertEqual(variables.get("WakeLabel"), "WAKE OFF")
+
+        wake_state = section_dict(self.sections, "MeasureWakeState")
+        self.assertEqual(wake_state.get("Measure"), "Calc")
+        self.assertEqual(wake_state.get("Formula"), "#WakeActive#")
+        self.assertEqual(wake_state.get("DynamicVariables"), "1")
+        self.assertEqual(wake_state.get("IfCondition"), "MeasureWakeState = 1")
+        self.assertEqual(wake_state.get("IfCondition2"), "MeasureWakeState = 0")
+        self.assertIn("MeterWakeButton", wake_state.get("IfTrueAction", ""))
+        self.assertIn("MeterWakeButton", wake_state.get("IfTrueAction2", ""))
+
+        mic_btn = section_dict(self.sections, "MeterMicButton")
+        self.assertEqual(mic_btn.get("Text"), "MIC")
+        mic_action = mic_btn.get("LeftMouseUpAction", "")
+        for token in (
+            '"#@#fairy_voice.py"',
+            '"--once"',
+            '"--rainmeter-exe"',
+            '"--ring-config"',
+            '"--terminal-config"',
+        ):
+            self.assertIn(token, mic_action)
+
+        wake_btn = section_dict(self.sections, "MeterWakeButton")
+        self.assertEqual(wake_btn.get("DynamicVariables"), "1")
+        self.assertEqual(wake_btn.get("Text"), "#WakeLabel#")
+        wake_action = wake_btn.get("LeftMouseUpAction", "")
+        for token in (
+            '"#@#fairy_voice.py"',
+            '"--toggle"',
+            '"--rainmeter-exe"',
+            '"--ring-config"',
+            '"--terminal-config"',
+        ):
+            self.assertIn(token, wake_action)
 
 
 if __name__ == "__main__":

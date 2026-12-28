@@ -53,9 +53,12 @@ python -m pip install -r requirements.txt
 ```
 
 This installs:
-- `google-genai` — Official Gemini API SDK.
+- `google-genai` — Official Gemini API SDK (text + native audio input).
 - `psutil` — Local CPU/RAM/Disk/Battery metrics for `[CMD:SYSINFO]`.
 - `edge-tts` — Free neural TTS voice output (requires internet; no `ffmpeg` needed).
+- `sounddevice` — Cross-platform microphone capture (prebuilt Windows wheel; no compiler needed).
+- `numpy` — Fast audio resampling when a mic rejects native 16 kHz capture.
+- `vosk` — Offline speech recognition for zero-API `"Hi Fairy"` wake-word detection.
 
 > **Using a virtual environment or custom Python install?**  
 > Open `ZZZ_Desktop\@Resources\Variables.inc` and set `PythonExe=` to the full path of that environment's `pythonw.exe` (for example, `PythonExe=D:\zzzdesktop\.venv\Scripts\pythonw.exe`).
@@ -112,6 +115,21 @@ python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --no-tts --verbose
   ```powershell
   python ZZZ_Desktop\@Resources\fairy_backend.py --list-models
   ```
+
+### 4d. Voice Input & `"Hi Fairy"` Wake-Word Smoke Test
+
+```powershell
+# List available microphone device indexes
+python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices
+
+# Test one-shot push-to-talk (speak a Chinese or English command after the chime)
+python ZZZ_Desktop\@Resources\fairy_voice.py --once --no-rainmeter
+
+# Test offline "Hi Fairy" wake-word detection (auto-downloads ~40 MB Vosk model on first run)
+python ZZZ_Desktop\@Resources\fairy_voice.py --daemon --no-rainmeter --verbose
+```
+
+On first wake-word run, the ~40 MB `vosk-model-small-en-us-0.15` archive downloads automatically to `%LOCALAPPDATA%\ZZZ_Desktop\models\`. Press `Ctrl+C` to stop the foreground test.
 
 ---
 
@@ -187,6 +205,9 @@ Rainmeter loads fonts in `@Resources\Fonts\` automatically when the skin loads �
   - `你好，介绍一下你自己` — Text appears immediately, Fairy speaks aloud while the eye waves in **Speaking** mode, then returns to **Standby** when audio finishes.
   - `帮我看看系统状态` — Appends live `[SYS]` CPU/RAM/Disk metrics (not read aloud).
   - `打开记事本` — Launches Notepad safely via allowlist (`shell=False`) and appends `[EXEC] 已启动: notepad`.
+- **Test voice input (`MIC` and `WAKE` buttons):**
+  - Click **`MIC`** next to the input bar, wait for the chime, and speak a command in Chinese or English (recording stops automatically after a brief pause).
+  - Click **`WAKE OFF`** to toggle it to **`WAKE ON`**, then say **`"Hi Fairy"`**, wait for the chime, and speak your command. Click **`WAKE ON`** again to stop background listening.
 
 ---
 
@@ -205,6 +226,11 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | Any `edge-tts` voice (e.g., `zh-CN-XiaoyiNeural`, `en-US-AriaNeural`). |
 | `FAIRY_TTS_RATE` | `+6%` | Speech speed adjustment (e.g., `+0%`, `+12%`, `-5%`). |
 | `FAIRY_TTS_PITCH` | `+2Hz` | Speech pitch adjustment (e.g., `+0Hz`, `+4Hz`, `-2Hz`). |
+| `FAIRY_WAKE_PHRASES` | `hi fairy,hey fairy,hello fairy,ok fairy` | Comma-separated offline Vosk wake phrases. |
+| `FAIRY_MIC_DEVICE` | *(system default)* | Microphone index or partial name from `fairy_voice.py --list-devices`. |
+| `FAIRY_VAD_THRESHOLD` | *(auto-calibrated)* | Manual RMS speech detection threshold (e.g., `0.025`). |
+| `FAIRY_VOSK_MODEL_PATH` | `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` | Custom local directory for the offline Vosk model. |
+| `FAIRY_CHIME` | `on` | Set to `off` to silence Windows confirmation beeps. |
 
 **Example — try `gemini-helium` first with automatic Hydrogen → Flash-Lite fallback:**
 
@@ -258,3 +284,6 @@ Then right-click Rainmeter's tray icon → **Refresh all**.
 | Fairy replies in text, but no voice plays | Verify `edge-tts` is installed (`python -m pip install -r requirements.txt`), confirm internet access, and run Step 4b (`--speak`). If offline, Fairy automatically falls back to timed visual Speaking animation. |
 | Typing in the Terminal and pressing Enter does nothing | Rainmeter may not find `pythonw.exe` on `PATH`. Run `where.exe pythonw` in PowerShell, then put the full path into `PythonExe=` inside `ZZZ_Desktop\@Resources\Variables.inc` and refresh Rainmeter. |
 | `fairy_output.txt` is missing after cloning | Normal — `ZZZ_Desktop/@Resources/fairy_output.txt` is created automatically on your first query and intentionally ignored by Git. |
+| `MIC` or `WAKE` hears nothing / microphone permission error | Enable desktop app access under **Windows Settings → Privacy & security → Microphone → Let desktop apps access your microphone**. |
+| Wrong microphone picked or recording stops too early/late | Run `python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices`, set `setx FAIRY_MIC_DEVICE "<index>"`, and optionally tune `setx FAIRY_VAD_THRESHOLD "0.025"`. Restart Rainmeter afterward. |
+| First-run Vosk model download fails or is slow | Download `vosk-model-small-en-us-0.15.zip` manually from `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip`, unzip it to `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` (or point `FAIRY_VOSK_MODEL_PATH` to the extracted folder). |

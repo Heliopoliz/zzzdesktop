@@ -8,9 +8,9 @@ Zenless Zone Zero (绝区零) themed Windows desktop suite built with native **R
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking), fast `503`/`429`/timeout fallback, `edge-tts` voice, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
+| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
 | `04_Fairy_Terminal/CoreRing/` | Ready | 60FPS Direct2D Fairy H.D.D. Eye with Standby / Thinking / outward-wave Speaking states |
-| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge |
+| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, `MIC` push-to-talk, and `WAKE OFF` / `WAKE ON` toggle |
 | `01_SystemMonitor/` | Planned | Reserved for CPU / GPU / RAM bars |
 | `02_Clock_Weather/` | Planned | Reserved for stylized ZZZ typography clock & date |
 | `03_QuickLaunch_Files/` | Planned | Reserved for app shortcuts & file management tiles |
@@ -23,7 +23,8 @@ ZZZ_Desktop/
 │   ├── Fonts/                  # Optional custom .ttf/.otf fonts (auto-loaded by Rainmeter)
 │   ├── Variables.inc           # Shared RGBA colors, typography, chamfer metrics, config names
 │   ├── fairy_apps.json         # Optional custom allowlisted app aliases (shell=False)
-│   ├── fairy_backend.py        # Gemini API bridge, Rainmeter bang notifier & safe [CMD:...] handler
+│   ├── fairy_backend.py        # Gemini API bridge, native audio input, Rainmeter bang notifier & safe [CMD:...] handler
+│   ├── fairy_voice.py          # Offline Vosk "Hi Fairy" wake-word daemon & push-to-talk microphone capture
 │   └── fairy_output.txt        # UTF-8 IPC bridge file created at runtime (git-ignored)
 ├── 01_SystemMonitor/           # Reserved for CPU/GPU/RAM skins
 ├── 02_Clock_Weather/           # Reserved for stylized ZZZ typography clock & date
@@ -106,6 +107,37 @@ setx FAIRY_TTS "edge"                      # set to "off" to disable globally
 setx FAIRY_TTS_VOICE "zh-CN-XiaoxiaoNeural" # e.g. zh-CN-XiaoyiNeural
 setx FAIRY_TTS_RATE "+6%"
 setx FAIRY_TTS_PITCH "+2Hz"
+```
+
+### Voice Input ("Hi Fairy" Wake Word & Push-to-Talk)
+`Fairy_Terminal.ini` includes two voice controls beside the input box (powered by `fairy_voice.py` and Gemini native `audio/wav` input, supporting Chinese, English, and mixed commands):
+- **`MIC`** — One-shot push-to-talk capture (pauses any active wake listener while recording, auto-stops on silence, plays brief Windows chimes, and sends the audio straight to Gemini).
+- **`WAKE OFF` / `WAKE ON`** — Toggles the background offline **Vosk** wake-word daemon (`"Hi Fairy"`, `"Hey Fairy"`, `"Hello Fairy"`, `"OK Fairy"`). Zero idle API calls; on first enable it automatically downloads `vosk-model-small-en-us-0.15` (~40 MB) to `%LOCALAPPDATA%\ZZZ_Desktop\models\`.
+
+```powershell
+# Inspect microphone device indexes
+python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices
+
+# One-shot push-to-talk smoke test
+python ZZZ_Desktop\@Resources\fairy_voice.py --once --no-rainmeter
+
+# Foreground "Hi Fairy" wake-word listener (auto-downloads ~40 MB Vosk model on first run)
+python ZZZ_Desktop\@Resources\fairy_voice.py --daemon --no-rainmeter --verbose
+
+# Manage background daemon state
+python ZZZ_Desktop\@Resources\fairy_voice.py --toggle
+python ZZZ_Desktop\@Resources\fairy_voice.py --status
+python ZZZ_Desktop\@Resources\fairy_voice.py --stop
+
+# Send an existing WAV/MP3/OGG/FLAC file directly to Fairy
+python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --audio-file path\to\command.wav
+
+# Optional persistent tuning (restart Rainmeter after setx)
+setx FAIRY_WAKE_PHRASES "hi fairy,hey fairy"
+setx FAIRY_MIC_DEVICE "1"                   # index or partial device name
+setx FAIRY_VAD_THRESHOLD "0.025"            # manual RMS threshold (unset = auto-calibrate)
+setx FAIRY_VOSK_MODEL_PATH "D:\models\vosk-model-small-en-us-0.15"
+setx FAIRY_CHIME "on"                       # set to "off" to silence confirmation beeps
 ```
 
 ## Safe `[CMD:...]` Command Parser
