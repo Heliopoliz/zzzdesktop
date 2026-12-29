@@ -50,7 +50,7 @@ DEFAULT_PTT_LOCK_PATH = Path(tempfile.gettempdir()) / "zzz_fairy_voice_ptt.lock"
 
 DEFAULT_PRE_SPEECH_TIMEOUT = 6.0
 DEFAULT_SILENCE_SECONDS = 1.2
-DEFAULT_MIN_SPEECH_SECONDS = 0.25
+DEFAULT_MIN_SPEECH_SECONDS = 0.35
 DEFAULT_MAX_RECORD_SECONDS = 12.0
 DEFAULT_VAD_MIN_THRESHOLD = 0.004
 DEFAULT_VAD_MAX_THRESHOLD = 0.05
@@ -199,7 +199,8 @@ def get_wake_ack_audio_path(
     cache_dir: Path | None = None,
 ) -> Path:
     """Compute deterministic cache MP3 path for a given wake-ack phrase and TTS config."""
-    digest = hashlib.sha256(f"{text}|{voice}|{rate}|{pitch}".encode("utf-8")).hexdigest()[:12]
+    lead_ms = fairy_backend.resolve_tts_lead_silence_ms()
+    digest = hashlib.sha256(f"v2|{text}|{voice}|{rate}|{pitch}|lead={lead_ms}".encode("utf-8")).hexdigest()[:12]
     return resolve_wake_ack_cache_dir(cache_dir) / f"wake_ack_{digest}.mp3"
 
 
@@ -310,12 +311,12 @@ def play_wake_ack(
                             speak_ticks=0,
                         )
                 if played:
-                    sleep_fn(0.15)
+                    sleep_fn(0.25)
                     return True
 
     play_chime("wake", enabled=chime_enabled, blocking=True)
     if chime_enabled:
-        sleep_fn(0.12)
+        sleep_fn(0.18)
     return False
 
 
@@ -349,6 +350,71 @@ def pcm16_to_wav_bytes(
     return buf.getvalue()
 
 
+def normalize_pcm16(
+    pcm_bytes: bytes,
+    *,
+    target_peak: float = 0.80,
+    max_gain: float = 16.0,
+    min_peak: float = 0.005,
+) -> tuple[bytes, float]:
+    """Boost quiet int16 PCM recordings toward target_peak (capped by max_gain).
+
+    Returns (normalized_pcm_bytes, applied_gain).
+    """
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable <= 0:
+        return b"", 1.0
+
+    try:
+        import numpy as np  # type: ignore[import-not-found]
+
+        src = np.frombuffer(pcm_bytes[:usable], dtype="<i2").astype(np.float32)
+        if src.size == 0:
+            return b"", 1.0
+        peak = float(np.max(np.abs(src))) / 32768.0
+        if peak < min_peak or peak >= target_peak:
+            return pcm_bytes[:usable], 1.0
+        gain = min(max_gain, target_peak / peak)
+        if gain <= 1.05:
+            return pcm_bytes[:usable], 1.0
+        dst = np.clip(np.rint(src * gain), -32768, 32767).astype("<i2")
+        return dst.tobytes(), gain
+    except ImportError:
+        samples = array.array("h")
+        samples.frombytes(pcm_bytes[:usable])
+        if sys.byteorder != "little":
+            samples.byteswap()
+        if not samples:
+            return b"", 1.0
+        max_abs = max(abs(s) for s in samples)
+        peak = max_abs / 32768.0
+        if peak < min_peak or peak >= target_peak:
+            return pcm_bytes[:usable], 1.0
+        gain = min(max_gain, target_peak / peak)
+        if gain <= 1.05:
+            return pcm_bytes[:usable], 1.0
+        out = array.array(
+            "h",
+            (max(-32768, min(32767, int(round(s * gain)))) for s in samples),
+        )
+        if sys.byteorder != "little":
+            out.byteswap()
+        return out.tobytes(), gain
+
+
+def _save_debug_wav(wav_bytes: bytes, path: Path) -> bool:
+    """Best-effort overwrite of last captured WAV clip for local Windows mic diagnostics."""
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.parent / f".{target.stem}.{os.getpid()}.tmp.wav"
+        tmp_path.write_bytes(wav_bytes)
+        os.replace(tmp_path, target)
+        return True
+    except OSError:
+        return False
+
+
 def resample_pcm16(
     pcm_bytes: bytes,
     src_rate: int,
@@ -367,6 +433,13 @@ def resample_pcm16(
         src = np.frombuffer(pcm_bytes[:usable], dtype="<i2").astype(np.float32)
         if src.size == 0:
             return b""
+        # Simple moving-average low-pass filter when downsampling to reduce hiss aliasing.
+        ratio = src_rate / dst_rate
+        if ratio >= 2.0:
+            win = max(2, int(round(ratio)))
+            if src.size >= win:
+                kernel = np.ones(win, dtype=np.float32) / float(win)
+                src = np.convolve(src, kernel, mode="same")
         dst_len = max(1, int(round(src.size * (dst_rate / src_rate))))
         x_old = np.linspace(0.0, 1.0, num=src.size, endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=dst_len, endpoint=False)
@@ -381,13 +454,20 @@ def resample_pcm16(
         if n_src == 0:
             return b""
         n_dst = max(1, int(round(n_src * (dst_rate / src_rate))))
+        ratio = src_rate / dst_rate
+        win = int(round(ratio)) if ratio >= 2.0 else 1
         out = array.array("h")
         for i in range(n_dst):
-            pos = i * (src_rate / dst_rate)
-            idx = min(int(pos), n_src - 1)
-            nxt = min(idx + 1, n_src - 1)
-            frac = pos - idx
-            val = samples[idx] * (1.0 - frac) + samples[nxt] * frac
+            if win >= 2:
+                start = int(round(i * ratio))
+                end = min(n_src, max(start + 1, int(round((i + 1) * ratio))))
+                val = sum(samples[start:end]) / float(max(1, end - start))
+            else:
+                pos = i * ratio
+                idx = min(int(pos), n_src - 1)
+                nxt = min(idx + 1, n_src - 1)
+                frac = pos - idx
+                val = samples[idx] * (1.0 - frac) + samples[nxt] * frac
             out.append(max(-32768, min(32767, int(round(val)))))
         if sys.byteorder != "little":
             out.byteswap()
@@ -420,7 +500,8 @@ def record_command_from_chunks(
     silence_seconds: float = DEFAULT_SILENCE_SECONDS,
     min_speech_seconds: float = DEFAULT_MIN_SPEECH_SECONDS,
     max_record_seconds: float = DEFAULT_MAX_RECORD_SECONDS,
-    pre_roll_chunks: int = 4,
+    pre_roll_chunks: int = 6,
+    normalize: bool = True,
     verbose: bool = False,
 ) -> bytes | None:
     """Capture a single spoken command from raw PCM16 chunks using energy-based VAD."""
@@ -499,14 +580,26 @@ def record_command_from_chunks(
                 break
 
     captured = bool(speech_started and speech_chunks >= min_speech_chunks and recorded)
+    if not captured:
+        fairy_backend._log_verbose(
+            verbose,
+            f"vad threshold={active_threshold or 0.0:.4f} max_rms={max_rms:.4f} "
+            f"speech_chunks={speech_chunks}/{min_speech_chunks} total_chunks={total_chunks} captured=False",
+        )
+        return None
+
+    raw_pcm = b"".join(recorded)
+    gain = 1.0
+    if normalize:
+        raw_pcm, gain = normalize_pcm16(raw_pcm)
+    duration_s = (len(raw_pcm) / 2.0) / float(sample_rate) if sample_rate > 0 else 0.0
     fairy_backend._log_verbose(
         verbose,
         f"vad threshold={active_threshold or 0.0:.4f} max_rms={max_rms:.4f} "
-        f"speech_chunks={speech_chunks}/{min_speech_chunks} total_chunks={total_chunks} captured={captured}",
+        f"speech_chunks={speech_chunks}/{min_speech_chunks} total_chunks={total_chunks} "
+        f"duration={duration_s:.2f}s gain={gain:.2f}x captured=True",
     )
-    if not captured:
-        return None
-    return pcm16_to_wav_bytes(b"".join(recorded), sample_rate=sample_rate)
+    return pcm16_to_wav_bytes(raw_pcm, sample_rate=sample_rate)
 
 
 def _is_model_dir_ready(model_dir: Path) -> bool:
@@ -914,7 +1007,7 @@ def run_push_to_talk(
         )
         play_chime("wake", enabled=use_chime, blocking=True)
         if use_chime:
-            sleep_fn(0.12)
+            sleep_fn(0.18)
         chunk_iter = iter(stream_factory(resolved_device, stop_event))
         wav_bytes = record_command_from_chunks(
             chunk_iter,
@@ -979,6 +1072,18 @@ def run_push_to_talk(
             verbose=verbose,
         )
         return msg
+
+    if chunk_stream_factory is None and os.environ.get("FAIRY_DEBUG_AUDIO", "on").strip().lower() not in {
+        "0",
+        "false",
+        "off",
+        "no",
+        "none",
+        "disabled",
+    }:
+        dbg_path = resolve_wake_ack_cache_dir() / "last_command.wav"
+        if _save_debug_wav(wav_bytes, dbg_path):
+            fairy_backend._log_verbose(verbose, f"saved debug wav={dbg_path} bytes={len(wav_bytes)}")
 
     play_chime("done", enabled=use_chime)
     _emit_status(
@@ -1225,6 +1330,17 @@ def run_wake_daemon(
                 break
 
             if wav_to_send is not None:
+                if chunk_stream_factory is None and os.environ.get("FAIRY_DEBUG_AUDIO", "on").strip().lower() not in {
+                    "0",
+                    "false",
+                    "off",
+                    "no",
+                    "none",
+                    "disabled",
+                }:
+                    dbg_path = resolve_wake_ack_cache_dir() / "last_command.wav"
+                    if _save_debug_wav(wav_to_send, dbg_path):
+                        fairy_backend._log_verbose(verbose, f"saved debug wav={dbg_path} bytes={len(wav_to_send)}")
                 play_chime("done", enabled=use_chime)
                 _emit_status(
                     "[VOICE] 正在解析指令...",

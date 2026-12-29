@@ -551,6 +551,41 @@ class TTSTests(unittest.TestCase):
         self.assertEqual(rc_err, 1)
         self.assertIn("edge-tts", err_buf.getvalue())
 
+    def test_resolve_tts_lead_silence_ms(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(backend.resolve_tts_lead_silence_ms(), backend.DEFAULT_TTS_LEAD_SILENCE_MS)
+            self.assertEqual(backend.resolve_tts_lead_silence_ms(0), 0)
+            self.assertEqual(backend.resolve_tts_lead_silence_ms(5000), 1500)
+        with mock.patch.dict(os.environ, {"FAIRY_TTS_LEAD_SILENCE_MS": "420"}, clear=True):
+            self.assertEqual(backend.resolve_tts_lead_silence_ms(), 420)
+        with mock.patch.dict(os.environ, {"FAIRY_TTS_LEAD_SILENCE_MS": "bad"}, clear=True):
+            self.assertEqual(backend.resolve_tts_lead_silence_ms(), backend.DEFAULT_TTS_LEAD_SILENCE_MS)
+
+    def test_prepend_mp3_silence_mpeg2_id3_and_invalid(self):
+        # edge-tts format: MPEG-2 Layer III, 24 kHz, 48 kbps, mono, no CRC -> 144 bytes/frame (24 ms)
+        hdr = bytes((0xFF, 0xF3, 0x64, 0xC0))
+        frame1 = hdr + (b"\xAA" * 140)
+        frame2 = hdr + (b"\xBB" * 140)
+        raw_mp3 = frame1 + frame2
+
+        padded = backend.prepend_mp3_silence(raw_mp3, lead_ms=350)
+        # 15 silent frames * 24 ms = 360 ms >= 350 ms
+        expected_prefix = (hdr + (b"\x00" * 140)) * 15
+        self.assertEqual(len(padded), len(expected_prefix) + len(raw_mp3))
+        self.assertTrue(padded.startswith(expected_prefix))
+        self.assertTrue(padded.endswith(raw_mp3))
+
+        # With ID3v2 header (10 bytes header + 6 bytes payload)
+        id3 = b"ID3\x03\x00\x00\x00\x00\x00\x06" + b"TAG123"
+        padded_id3 = backend.prepend_mp3_silence(id3 + raw_mp3, lead_ms=48)
+        self.assertTrue(padded_id3.startswith(id3))
+        self.assertEqual(padded_id3, id3 + (hdr + (b"\x00" * 140)) * 2 + raw_mp3)
+
+        # Disabled or invalid payloads pass through untouched
+        self.assertEqual(backend.prepend_mp3_silence(raw_mp3, lead_ms=0), raw_mp3)
+        garbage = b"not an mp3 stream at all"
+        self.assertEqual(backend.prepend_mp3_silence(garbage, lead_ms=350), garbage)
+
 
 class _FakeModelListClient:
     def __init__(self, entries):

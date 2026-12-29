@@ -161,6 +161,33 @@ class AudioDspAndVadTests(unittest.TestCase):
         )
         self.assertIsNotNone(wav_bytes)
         self.assertTrue(wav_bytes.startswith(b"RIFF"))
+        # Quiet speech should be gain-boosted so Gemini receives clear audio
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            frames = wf.readframes(wf.getnframes())
+        self.assertGreater(voice.compute_rms_pcm16(frames), 0.05)
+
+    def test_normalize_pcm16_quiet_loud_and_silence(self):
+        quiet = _make_pcm_chunk(400)
+        norm_q, gain_q = voice.normalize_pcm16(quiet, target_peak=0.80, max_gain=16.0)
+        self.assertAlmostEqual(gain_q, 16.0, places=2)
+        self.assertGreater(voice.compute_rms_pcm16(norm_q), voice.compute_rms_pcm16(quiet) * 15.0)
+
+        loud = _make_pcm_chunk(28000)
+        norm_l, gain_l = voice.normalize_pcm16(loud)
+        self.assertEqual(gain_l, 1.0)
+        self.assertEqual(norm_l, loud)
+
+        floor_noise = _make_pcm_chunk(10)
+        norm_n, gain_n = voice.normalize_pcm16(floor_noise)
+        self.assertEqual(gain_n, 1.0)
+        self.assertEqual(norm_n, floor_noise)
+
+    def test_wake_ack_cache_key_tracks_lead_silence_ms(self):
+        with mock.patch.dict(os.environ, {"FAIRY_TTS_LEAD_SILENCE_MS": "0"}, clear=True):
+            p0 = voice.get_wake_ack_audio_path("我在", voice="v", rate="+0%", pitch="+0Hz")
+        with mock.patch.dict(os.environ, {"FAIRY_TTS_LEAD_SILENCE_MS": "350"}, clear=True):
+            p350 = voice.get_wake_ack_audio_path("我在", voice="v", rate="+0%", pitch="+0Hz")
+        self.assertNotEqual(p0, p350)
 
     def test_record_command_recovers_after_brief_click_before_real_speech(self):
         quiet = _make_pcm_chunk(50)

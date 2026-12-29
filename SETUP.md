@@ -229,6 +229,7 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | Any `edge-tts` voice (e.g., `zh-CN-XiaoyiNeural`, `en-US-AriaNeural`). |
 | `FAIRY_TTS_RATE` | `+6%` | Speech speed adjustment (e.g., `+0%`, `+12%`, `-5%`). |
 | `FAIRY_TTS_PITCH` | `+2Hz` | Speech pitch adjustment (e.g., `+0Hz`, `+4Hz`, `-2Hz`). |
+| `FAIRY_TTS_LEAD_SILENCE_MS` | `350` | Leading silence (ms) prepended to TTS MP3s so the first syllable isn't clipped. |
 | `FAIRY_WAKE_PHRASES` | `hi fairy,hey fairy,hello fairy,ok fairy` | Comma-separated offline Vosk wake phrases. |
 | `FAIRY_WAKE_ACK` | `on` | Set to `off` to use a chime only instead of spoken `"我在"` after wake word. |
 | `FAIRY_WAKE_ACK_TEXT` | `我在` | Customize the cached spoken wake acknowledgement phrase. |

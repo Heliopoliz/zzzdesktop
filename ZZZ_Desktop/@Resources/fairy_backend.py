@@ -34,6 +34,7 @@ MAX_COMMANDS_PER_REPLY = 3
 DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
 DEFAULT_TTS_RATE = "+6%"
 DEFAULT_TTS_PITCH = "+2Hz"
+DEFAULT_TTS_LEAD_SILENCE_MS = 350
 SPEAK_SAFETY_TICKS = 1800
 DEFAULT_SPEECH_TOKEN_PATH = Path(tempfile.gettempdir()) / "zzz_fairy_speech.token"
 
@@ -52,9 +53,9 @@ FAIRY_PERSONA = """
 """.strip()
 
 DEFAULT_AUDIO_PROMPT = (
-    "请听取主人的这段语音指令（可能为中文、英文或中英混合），"
-    "直接以Fairy的身份简洁回复并在需要时附带[CMD:...]标签。"
-    "如果语音听不清或只是背景噪音，请简洁提示主人再说一遍。"
+    "请仔细听取主人的这段短语音指令（可能为中文、英文或中英混合，音量可能偏小），"
+    "尽力理解主人的意图并直接以Fairy的身份简洁回复，需要执行操作时在末尾附带[CMD:...]标签。"
+    "只有当音频完全是静音或纯噪音、确实没有任何人声时，才简洁提示主人再说一遍。"
 )
 
 BUILTIN_METRICS_ALIASES: dict[str, str] = {
@@ -465,6 +466,114 @@ def extract_speakable_text(text: str) -> str:
     return " ".join(kept_lines).strip()
 
 
+_MP3_SAMPLE_RATES: dict[int, tuple[int, int, int]] = {
+    3: (44100, 48000, 32000),  # MPEG-1
+    2: (22050, 24000, 16000),  # MPEG-2
+    0: (11025, 12000, 8000),   # MPEG-2.5
+}
+_MP3_L3_BITRATES_KBPS: dict[int, tuple[int, ...]] = {
+    3: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0),
+    2: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0),
+    0: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0),
+}
+
+
+def resolve_tts_lead_silence_ms(explicit_ms: int | None = None) -> int:
+    """Resolve leading silence padding (ms) prepended to MP3s to prevent MCI/endpoint clipping."""
+    if explicit_ms is not None:
+        return max(0, min(1500, int(explicit_ms)))
+    raw = os.environ.get("FAIRY_TTS_LEAD_SILENCE_MS", "").strip()
+    if raw:
+        try:
+            return max(0, min(1500, int(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_TTS_LEAD_SILENCE_MS
+
+
+def _parse_mp3_layer3_header(data: bytes, offset: int) -> tuple[int, int, int, bytes] | None:
+    """Parse an MPEG-1/2/2.5 Layer III frame header at offset.
+
+    Returns (frame_size, unpadded_frame_size, samples_per_frame, silent_header_bytes).
+    """
+    if offset + 4 > len(data):
+        return None
+    b0, b1, b2, b3 = data[offset], data[offset + 1], data[offset + 2], data[offset + 3]
+    if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+        return None
+    version_bits = (b1 >> 3) & 0x03
+    layer_bits = (b1 >> 1) & 0x03
+    if version_bits not in _MP3_SAMPLE_RATES or layer_bits != 0x01:
+        return None
+    bitrate_idx = (b2 >> 4) & 0x0F
+    sr_idx = (b2 >> 2) & 0x03
+    if bitrate_idx in (0, 15) or sr_idx == 3:
+        return None
+    bitrate_bps = _MP3_L3_BITRATES_KBPS[version_bits][bitrate_idx] * 1000
+    sample_rate = _MP3_SAMPLE_RATES[version_bits][sr_idx]
+    padding = (b2 >> 1) & 0x01
+    if version_bits == 3:
+        coeff, samples_per_frame = 144, 1152
+    else:
+        coeff, samples_per_frame = 72, 576
+    unpadded_size = (coeff * bitrate_bps) // sample_rate
+    frame_size = unpadded_size + padding
+    if unpadded_size <= 4:
+        return None
+    # Match exact stream format, clearing padding bit and marking no-CRC (protection_bit=1).
+    silent_header = bytes((b0, b1 | 0x01, b2 & 0xFD, b3))
+    return frame_size, unpadded_size, samples_per_frame, silent_header
+
+
+def prepend_mp3_silence(mp3_bytes: bytes, lead_ms: int | None = None) -> bytes:
+    """Prepend valid silent CBR MPEG Layer III frames so MCI/audio endpoints don't swallow speech."""
+    target_ms = resolve_tts_lead_silence_ms(lead_ms)
+    if target_ms <= 0 or len(mp3_bytes) < 4:
+        return mp3_bytes
+
+    offset = 0
+    if mp3_bytes[:3] == b"ID3" and len(mp3_bytes) >= 10:
+        tag_size = (
+            ((mp3_bytes[6] & 0x7F) << 21)
+            | ((mp3_bytes[7] & 0x7F) << 14)
+            | ((mp3_bytes[8] & 0x7F) << 7)
+            | (mp3_bytes[9] & 0x7F)
+        )
+        offset = 10 + tag_size
+        if mp3_bytes[5] & 0x10:  # optional ID3v2 footer
+            offset += 10
+
+    limit = min(len(mp3_bytes) - 4, offset + 4096)
+    first_offset = -1
+    parsed = None
+    for idx in range(offset, max(offset, limit + 1)):
+        info = _parse_mp3_layer3_header(mp3_bytes, idx)
+        if info is None:
+            continue
+        frame_size = info[0]
+        next_pos = idx + frame_size
+        if next_pos + 4 <= len(mp3_bytes):
+            if _parse_mp3_layer3_header(mp3_bytes, next_pos) is None:
+                continue
+        first_offset = idx
+        parsed = info
+        break
+
+    if parsed is None or first_offset < 0:
+        return mp3_bytes
+
+    _frame_size, unpadded_size, samples_per_frame, silent_header = parsed
+    b1 = mp3_bytes[first_offset + 1]
+    b2 = mp3_bytes[first_offset + 2]
+    version_bits = (b1 >> 3) & 0x03
+    sr_idx = (b2 >> 2) & 0x03
+    sample_rate = _MP3_SAMPLE_RATES[version_bits][sr_idx]
+    frame_ms = (samples_per_frame * 1000.0) / sample_rate
+    frame_count = max(1, int((target_ms + frame_ms - 1e-9) // frame_ms))
+    silent_frame = silent_header + (b"\x00" * (unpadded_size - 4))
+    return mp3_bytes[:first_offset] + (silent_frame * frame_count) + mp3_bytes[first_offset:]
+
+
 def synthesize_edge_tts(
     text: str,
     output_mp3: Path,
@@ -473,8 +582,9 @@ def synthesize_edge_tts(
     rate: str = DEFAULT_TTS_RATE,
     pitch: str = DEFAULT_TTS_PITCH,
     timeout: float = 15.0,
+    lead_silence_ms: int | None = None,
 ) -> bool:
-    """Synthesize speech MP3 via edge-tts (lazy import)."""
+    """Synthesize speech MP3 via edge-tts (lazy import) with leading silence padding."""
     try:
         import edge_tts  # type: ignore
 
@@ -484,7 +594,15 @@ def synthesize_edge_tts(
 
         asyncio.run(asyncio.wait_for(_run(), timeout=timeout))
         target = Path(output_mp3)
-        return target.is_file() and target.stat().st_size > 0
+        if not target.is_file() or target.stat().st_size <= 0:
+            return False
+        resolved_lead = resolve_tts_lead_silence_ms(lead_silence_ms)
+        if resolved_lead > 0:
+            raw_mp3 = target.read_bytes()
+            padded_mp3 = prepend_mp3_silence(raw_mp3, lead_ms=resolved_lead)
+            if padded_mp3 is not raw_mp3:
+                target.write_bytes(padded_mp3)
+        return True
     except (ImportError, asyncio.TimeoutError, Exception):
         return False
 
@@ -509,8 +627,11 @@ def _play_audio_windows_mci(
             return False
         opened = True
 
-        if mci(f"play {alias}", None, 0, 0) != 0:
-            return False
+        mci(f"set {alias} time format milliseconds", None, 0, 0)
+        mci(f"seek {alias} to start", None, 0, 0)
+        if mci(f"play {alias} from 0", None, 0, 0) != 0:
+            if mci(f"play {alias}", None, 0, 0) != 0:
+                return False
 
         status_buf = ctypes.create_unicode_buffer(64)
         started = time.monotonic()

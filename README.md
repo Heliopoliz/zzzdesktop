@@ -109,6 +109,7 @@ setx FAIRY_TTS "edge"                      # set to "off" to disable globally
 setx FAIRY_TTS_VOICE "zh-CN-XiaoxiaoNeural" # e.g. zh-CN-XiaoyiNeural
 setx FAIRY_TTS_RATE "+6%"
 setx FAIRY_TTS_PITCH "+2Hz"
+setx FAIRY_TTS_LEAD_SILENCE_MS "350"         # leading silence so first syllable isn't clipped
 ```
 
 ### Voice Input ("Hi Fairy" Wake Word & Push-to-Talk)
