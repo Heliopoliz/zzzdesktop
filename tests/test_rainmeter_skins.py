@@ -57,7 +57,9 @@ class SuiteStructureTests(unittest.TestCase):
             REPO_ROOT / ".gitignore",
             RESOURCES_DIR / "Fonts" / "README.txt",
             RESOURCES_DIR / "Variables.inc",
+            RESOURCES_DIR / "VERSION",
             RESOURCES_DIR / "fairy_backend.py",
+            RESOURCES_DIR / "fairy_updater.py",
             RESOURCES_DIR / "fairy_voice.py",
             RESOURCES_DIR / "fairy_apps.json",
             SUITE_ROOT / "01_SystemMonitor" / ".gitkeep",
@@ -283,6 +285,45 @@ class TerminalSkinTests(unittest.TestCase):
             '"--terminal-config"',
         ):
             self.assertIn(token, wake_action)
+
+    def test_update_notification_badge_and_checker(self):
+        rainmeter = section_dict(self.sections, "Rainmeter")
+        self.assertEqual(rainmeter.get("ContextTitle"), "Check for Fairy Updates")
+        ctx_action = rainmeter.get("ContextAction", "")
+        self.assertIn('"#@#fairy_updater.py"', ctx_action)
+        self.assertIn('"--check"', ctx_action)
+
+        variables = section_dict(self.sections, "Variables")
+        self.assertEqual(variables.get("UpdateAvailable"), "0")
+        self.assertIn("UpdateVersion", variables)
+
+        update_state = section_dict(self.sections, "MeasureUpdateState")
+        self.assertEqual(update_state.get("Measure"), "Calc")
+        self.assertEqual(update_state.get("Formula"), "#UpdateAvailable#")
+        self.assertEqual(update_state.get("DynamicVariables"), "1")
+        self.assertIn("ShowMeter MeterUpdateBadge", update_state.get("IfTrueAction", ""))
+        self.assertIn("HideMeter MeterUpdateBadge", update_state.get("IfTrueAction2", ""))
+
+        update_check = section_dict(self.sections, "MeasureUpdateCheck")
+        self.assertEqual(update_check.get("Measure"), "Calc")
+        self.assertEqual(update_check.get("UpdateDivider"), "7200")
+        check_action = update_check.get("OnUpdateAction", "")
+        self.assertIn('"#@#fairy_updater.py"', check_action)
+        self.assertIn('"--check-quiet"', check_action)
+
+        badge = section_dict(self.sections, "MeterUpdateBadge")
+        self.assertEqual(badge.get("Hidden"), "1")
+        self.assertEqual(badge.get("DynamicVariables"), "1")
+        self.assertEqual(badge.get("Text"), "NEW #UpdateVersion#")
+        badge_action = badge.get("LeftMouseUpAction", "")
+        for token in (
+            '"#@#fairy_updater.py"',
+            '"--update"',
+            '"--rainmeter-exe"',
+            '"--ring-config"',
+            '"--terminal-config"',
+        ):
+            self.assertIn(token, badge_action)
 
 
 if __name__ == "__main__":

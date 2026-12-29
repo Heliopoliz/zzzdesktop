@@ -1207,5 +1207,152 @@ class AudioInputTests(unittest.TestCase):
             self.assertIn("无法读取音频文件", err_buf.getvalue())
 
 
+class UpdateCommandTests(unittest.TestCase):
+    def test_extract_speakable_text_skips_update_lines(self):
+        raw = (
+            "收到，正在为您升级。\n"
+            "[UPDATE] 已从 v0.2.0 更新至 v0.3.0（git）。\n"
+            "升级完成后界面会自动刷新。"
+        )
+        self.assertEqual(
+            backend.extract_speakable_text(raw),
+            "收到，正在为您升级。 升级完成后界面会自动刷新。",
+        )
+
+    def test_notify_rainmeter_update_state_and_refresh(self):
+        exe = r"C:\Program Files\Rainmeter\Rainmeter.exe"
+        with mock.patch.object(backend, "send_rainmeter_bang", return_value=True) as mock_bang:
+            backend.notify_rainmeter_update_state(
+                exe, backend.DEFAULT_TERMINAL_CONFIG, available=True, latest_version="v0.3.0"
+            )
+            backend.notify_rainmeter_update_state(
+                exe, backend.DEFAULT_TERMINAL_CONFIG, available=False, latest_version="v0.3.0"
+            )
+            backend.notify_rainmeter_refresh(exe, backend.DEFAULT_RING_CONFIG, backend.DEFAULT_TERMINAL_CONFIG)
+
+        self.assertEqual(
+            mock_bang.call_args_list,
+            [
+                mock.call(exe, "!SetVariable", "UpdateVersion", "v0.3.0", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!SetVariable", "UpdateAvailable", "1", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!UpdateMeasure", "MeasureUpdateState", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!SetVariable", "UpdateVersion", "", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!SetVariable", "UpdateAvailable", "0", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!UpdateMeasure", "MeasureUpdateState", backend.DEFAULT_TERMINAL_CONFIG),
+                mock.call(exe, "!Refresh", backend.DEFAULT_RING_CONFIG),
+                mock.call(exe, "!Refresh", backend.DEFAULT_TERMINAL_CONFIG),
+            ],
+        )
+
+    def test_execute_command_routes_update_aliases(self):
+        seen: list[str] = []
+
+        def fake_handler(action: str) -> str:
+            seen.append(action)
+            return f"[UPDATE] handled:{action}"
+
+        for alias, expected in (
+            ("CHECK_UPDATE", "CHECK_UPDATE"),
+            ("检查更新", "CHECK_UPDATE"),
+            ("UPDATE", "UPDATE"),
+            ("更新", "UPDATE"),
+            ("升级", "UPDATE"),
+        ):
+            out = backend.execute_command(alias, custom_apps={}, update_handler=fake_handler)
+            self.assertEqual(out, f"[UPDATE] handled:{expected}")
+
+        self.assertEqual(seen, ["CHECK_UPDATE", "CHECK_UPDATE", "UPDATE", "UPDATE", "UPDATE"])
+
+    def test_ask_fairy_update_speaks_before_refreshing_skins(self):
+        fake_client = _FakeClient(reply_text="明白，正在为您更新至最新版本。[CMD:UPDATE]")
+        events: list[str] = []
+
+        fake_updater = SimpleNamespace(
+            perform_update=lambda **_kw: SimpleNamespace(
+                ok=True,
+                updated=True,
+                message="[UPDATE] 已从 v0.2.0 更新至 v0.3.0（git）。",
+            ),
+            check_for_update=lambda **_kw: None,
+            format_check_reply=lambda _r: "",
+            format_version=lambda v: v,
+        )
+
+        def fake_synth(text, out_mp3, **_kw):
+            events.append(f"synth:{text}")
+            Path(out_mp3).write_bytes(b"ID3fake")
+            return True
+
+        def fake_player(_audio_path, *, is_superseded=None):
+            events.append("play")
+            return True
+
+        def fake_refresh(_exe, _ring, _term):
+            events.append("refresh")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            with (
+                mock.patch.dict(sys.modules, {"fairy_updater": fake_updater}),
+                mock.patch.object(backend, "notify_rainmeter_terminal"),
+                mock.patch.object(backend, "notify_rainmeter_ring"),
+                mock.patch.object(backend, "notify_rainmeter_refresh", side_effect=fake_refresh),
+            ):
+                result = backend.ask_fairy(
+                    "帮我更新",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                    tts_enabled=True,
+                    speech_token_path=token_path,
+                    tts_synthesizer=fake_synth,
+                    audio_player=fake_player,
+                )
+
+            self.assertIn("明白，正在为您更新至最新版本。", result)
+            self.assertIn("[UPDATE] 已从 v0.2.0 更新至 v0.3.0（git）。", result)
+            self.assertEqual(out_path.read_text(encoding="utf-8"), result)
+            self.assertEqual(events, ["synth:明白，正在为您更新至最新版本。", "play", "refresh"])
+
+    def test_ask_fairy_audio_update_triggers_refresh_after_tts(self):
+        fake_client = _FakeClient(reply_text="收到语音指令，开始升级。[CMD:UPDATE]")
+        events: list[str] = []
+
+        fake_updater = SimpleNamespace(
+            perform_update=lambda **_kw: SimpleNamespace(
+                ok=True,
+                updated=True,
+                message="[UPDATE] 已从 v0.2.0 更新至 v0.3.0（zip）。",
+            ),
+            check_for_update=lambda **_kw: None,
+            format_check_reply=lambda _r: "",
+            format_version=lambda v: v,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            with (
+                mock.patch.dict(sys.modules, {"fairy_updater": fake_updater}),
+                mock.patch.object(backend, "notify_rainmeter_terminal"),
+                mock.patch.object(backend, "notify_rainmeter_ring"),
+                mock.patch.object(backend, "notify_rainmeter_refresh", side_effect=lambda *_a: events.append("refresh")),
+            ):
+                result = backend.ask_fairy_audio(
+                    b"RIFFwav",
+                    output_path=out_path,
+                    rainmeter_exe="Rainmeter.exe",
+                    client=fake_client,
+                    tts_enabled=True,
+                    speech_token_path=token_path,
+                    tts_synthesizer=lambda text, out_mp3, **_kw: (events.append(f"synth:{text}"), Path(out_mp3).write_bytes(b"ID3"), True)[2],
+                    audio_player=lambda _p, **_kw: (events.append("play"), True)[1],
+                )
+
+            self.assertIn("[UPDATE] 已从 v0.2.0 更新至 v0.3.0（zip）。", result)
+            self.assertEqual(events, ["synth:收到语音指令，开始升级。", "play", "refresh"])
+
+
 if __name__ == "__main__":
     unittest.main()

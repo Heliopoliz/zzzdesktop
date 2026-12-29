@@ -208,6 +208,9 @@ Rainmeter loads fonts in `@Resources\Fonts\` automatically when the skin loads �
 - **Test voice input (`MIC` and `WAKE` buttons):**
   - Click **`MIC`** next to the input bar, wait for the chime, and speak a command in Chinese or English (recording stops automatically after a brief pause).
   - Click **`WAKE OFF`** to toggle it to **`WAKE ON`**, then say **`"Hi Fairy"`**, wait for the chime, and speak your command. Click **`WAKE ON`** again to stop background listening.
+- **Check or install official updates:**
+  - Right-click the Terminal skin → **Check for Fairy Updates**, or ask Fairy by text/voice: `检查更新` / `帮我更新到最新版本` / `Update Fairy`.
+  - When a new official GitHub Release is published, a **`NEW vX.Y.Z`** badge appears in the Terminal header (click it or ask Fairy to update).
 
 ---
 
@@ -231,6 +234,10 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_VAD_THRESHOLD` | *(auto-calibrated)* | Manual RMS speech detection threshold (e.g., `0.025`). |
 | `FAIRY_VOSK_MODEL_PATH` | `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` | Custom local directory for the offline Vosk model. |
 | `FAIRY_CHIME` | `on` | Set to `off` to silence Windows confirmation beeps. |
+| `FAIRY_AUTO_UPDATE_CHECK` | `on` | Set to `off` to disable background GitHub Release update checks. |
+| `FAIRY_UPDATE_REPO` | `Heliopoliz/zzzdesktop` | Override the GitHub `owner/repo` checked for official Releases. |
+| `FAIRY_UPDATE_INTERVAL_MINUTES` | `30` | Cache TTL between quiet background GitHub Release checks (min `5`). |
+| `FAIRY_GITHUB_TOKEN` | *(unset)* | Optional GitHub token to raise anonymous API rate limits. |
 
 **Example — try `gemini-helium` first with automatic Hydrogen → Flash-Lite fallback:**
 
@@ -262,7 +269,15 @@ Then ask Fairy: `打开 zzz`.
 
 ## Step 9 — Updating
 
-If you installed via Git + Junction Link (Option A):
+### Built-In One-Click / Voice Update (Recommended)
+Fairy checks published **GitHub Releases** automatically on skin load and roughly once an hour (zero alerts for dev commits). When a **`NEW vX.Y.Z`** badge appears in the Terminal header:
+- Tell Fairy by text, `MIC`, or `"Hi Fairy"`: **`更新`** / **`升级到最新版本`** / **`Update Fairy`**, **or**
+- Click the **`NEW vX.Y.Z`** badge directly.
+
+Both Git-clone (+ junction) and standalone ZIP installs are supported (preserving `fairy_apps.json`, `fairy_output.txt`, and `Fonts/`), dependencies are updated automatically, the wake daemon restarts if running, and skins refresh once Fairy finishes speaking.
+
+### Manual Git Update
+If you installed via Git + Junction Link (Option A) and want the latest unreleased `main` branch commits:
 
 ```powershell
 git pull
@@ -287,3 +302,5 @@ Then right-click Rainmeter's tray icon → **Refresh all**.
 | `MIC` or `WAKE` hears nothing / microphone permission error | Enable desktop app access under **Windows Settings → Privacy & security → Microphone → Let desktop apps access your microphone**. |
 | Wrong microphone picked or recording stops too early/late | Run `python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices`, set `setx FAIRY_MIC_DEVICE "<index>"`, and optionally tune `setx FAIRY_VAD_THRESHOLD "0.025"`. Restart Rainmeter afterward. |
 | First-run Vosk model download fails or is slow | Download `vosk-model-small-en-us-0.15.zip` manually from `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip`, unzip it to `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` (or point `FAIRY_VOSK_MODEL_PATH` to the extracted folder). |
+| Auto-update says `检测到本地代码存在未提交修改` | In Git-clone installs, Fairy refuses to overwrite uncommitted edits to tracked files. Commit or `git stash` your local edits, then ask Fairy to update again. |
+| Update check reports `GitHub API 请求受限 (HTTP 403/429)` | Unauthenticated GitHub API requests share an IP rate limit. Wait and retry later, or set `setx FAIRY_GITHUB_TOKEN "<your_token>"` (read-only public access) and restart Rainmeter. |

@@ -48,6 +48,7 @@ FAIRY_PERSONA = """
 指令标签协议（仅在用户明确要求时附带在回复末尾，最多3个）：
 - 打开受支持的本地应用时附带：[CMD:应用名称]（如 notepad、calc、explorer、taskmgr、mspaint、terminal、settings、snip、edge、chrome、firefox、vscode、steam、discord、spotify、wechat、qq 或对应中文名称）。
 - 查询硬件状态时附带：[CMD:SYSINFO]、[CMD:CPU]、[CMD:RAM]、[CMD:GPU]、[CMD:DISK] 或 [CMD:BATTERY]。
+- 查询当前版本或检查官方新版本时附带：[CMD:CHECK_UPDATE]；用户要求更新或升级 Fairy 到最新版本时附带：[CMD:UPDATE]。
 """.strip()
 
 DEFAULT_AUDIO_PROMPT = (
@@ -85,6 +86,24 @@ BUILTIN_METRICS_ALIASES: dict[str, str] = {
     "power": "BATTERY",
     "电池": "BATTERY",
     "电量": "BATTERY",
+}
+
+BUILTIN_UPDATE_ALIASES: dict[str, str] = {
+    "check_update": "CHECK_UPDATE",
+    "checkupdate": "CHECK_UPDATE",
+    "check update": "CHECK_UPDATE",
+    "version": "CHECK_UPDATE",
+    "检查更新": "CHECK_UPDATE",
+    "检查版本": "CHECK_UPDATE",
+    "版本": "CHECK_UPDATE",
+    "update": "UPDATE",
+    "upgrade": "UPDATE",
+    "update_fairy": "UPDATE",
+    "update fairy": "UPDATE",
+    "更新": "UPDATE",
+    "升级": "UPDATE",
+    "更新fairy": "UPDATE",
+    "升级fairy": "UPDATE",
 }
 
 # Each entry maps a canonical app name to:
@@ -315,6 +334,49 @@ def notify_rainmeter_voice_state(
     send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureWakeState", terminal_config)
 
 
+def notify_rainmeter_update_state(
+    rainmeter_exe: str | None,
+    terminal_config: str | None,
+    *,
+    available: bool,
+    latest_version: str = "",
+) -> None:
+    """Update the header notification badge state on the Fairy Terminal skin."""
+    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
+    if not exe or not terminal_config:
+        return
+    send_rainmeter_bang(
+        exe,
+        "!SetVariable",
+        "UpdateVersion",
+        latest_version if available else "",
+        terminal_config,
+    )
+    send_rainmeter_bang(
+        exe,
+        "!SetVariable",
+        "UpdateAvailable",
+        "1" if available else "0",
+        terminal_config,
+    )
+    send_rainmeter_bang(exe, "!UpdateMeasure", "MeasureUpdateState", terminal_config)
+
+
+def notify_rainmeter_refresh(
+    rainmeter_exe: str | None,
+    ring_config: str | None,
+    terminal_config: str | None,
+) -> None:
+    """Refresh the Fairy Eye and Terminal skins after applying an update."""
+    exe = rainmeter_exe if rainmeter_exe is not None else find_rainmeter_exe()
+    if not exe:
+        return
+    if ring_config:
+        send_rainmeter_bang(exe, "!Refresh", ring_config)
+    if terminal_config:
+        send_rainmeter_bang(exe, "!Refresh", terminal_config)
+
+
 def notify_rainmeter_ring(
     rainmeter_exe: str | None,
     ring_config: str | None,
@@ -383,7 +445,7 @@ def resolve_tts_config(
     return resolved_voice, resolved_rate, resolved_pitch
 
 
-_NON_SPEAKABLE_PREFIXES = ("[SYS]", "[EXEC]", "[WARN]", "[DENIED]", "[FAIRY", "[警告]")
+_NON_SPEAKABLE_PREFIXES = ("[SYS]", "[EXEC]", "[WARN]", "[DENIED]", "[FAIRY", "[警告]", "[UPDATE]")
 
 
 def extract_speakable_text(text: str) -> str:
@@ -970,6 +1032,7 @@ def execute_command(
     *,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
+    update_handler: Callable[[str], str] | None = None,
 ) -> str:
     """Execute one allowlisted [CMD:...] tag safely without invoking a shell."""
     raw = cmd.strip()
@@ -979,6 +1042,18 @@ def execute_command(
     metric_kind = BUILTIN_METRICS_ALIASES.get(_normalize_alias(raw))
     if metric_kind is not None:
         return collect_hardware_metrics(metric_kind)
+
+    update_action = BUILTIN_UPDATE_ALIASES.get(_normalize_alias(raw))
+    if update_action is not None:
+        if update_handler is not None:
+            return update_handler(update_action)
+        if str(SCRIPT_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPT_DIR))
+        import fairy_updater
+
+        if update_action == "CHECK_UPDATE":
+            return fairy_updater.format_check_reply(fairy_updater.check_for_update(force=True))
+        return fairy_updater.perform_update(notify_rainmeter=False, refresh_skins=False).message
 
     apps = load_custom_apps() if custom_apps is None else custom_apps
     resolved = resolve_safe_app_command(raw, custom_apps=apps)
@@ -999,11 +1074,15 @@ def process_fairy_reply(
     *,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
+    update_handler: Callable[[str], str] | None = None,
 ) -> str:
     """Strip [CMD:...] tags, execute them safely, and append status lines."""
     cleaned_reply, commands = parse_command_tags(raw_reply)
     apps = load_custom_apps() if (commands and custom_apps is None) else custom_apps
-    status_lines = [execute_command(cmd, custom_apps=apps, launcher=launcher) for cmd in commands]
+    status_lines = [
+        execute_command(cmd, custom_apps=apps, launcher=launcher, update_handler=update_handler)
+        for cmd in commands
+    ]
 
     parts: list[str] = []
     if cleaned_reply:
@@ -1310,6 +1389,7 @@ def _execute_fairy_contents(
     thinking_level: str | None = None,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
+    update_handler: Callable[[str], str] | None = None,
     tts_enabled: bool | None = None,
     tts_voice: str | None = None,
     tts_rate: str | None = None,
@@ -1325,6 +1405,46 @@ def _execute_fairy_contents(
     token = claim_speech_token(token_path)
     result_text = ""
     succeeded = False
+    pending_refresh = [False]
+
+    def _default_update_handler(action: str) -> str:
+        if str(SCRIPT_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPT_DIR))
+        import fairy_updater
+
+        if action == "CHECK_UPDATE":
+            check_res = fairy_updater.check_for_update(force=True)
+            if notify_rainmeter:
+                if check_res.update_available and check_res.latest_version:
+                    notify_rainmeter_update_state(
+                        rainmeter_exe,
+                        terminal_config,
+                        available=True,
+                        latest_version=fairy_updater.format_version(check_res.latest_version),
+                    )
+                elif check_res.status in ("up_to_date", "no_release"):
+                    notify_rainmeter_update_state(
+                        rainmeter_exe,
+                        terminal_config,
+                        available=False,
+                        latest_version="",
+                    )
+            return fairy_updater.format_check_reply(check_res)
+
+        res = fairy_updater.perform_update(
+            output_path=target_output,
+            rainmeter_exe=rainmeter_exe,
+            ring_config=ring_config,
+            terminal_config=terminal_config,
+            notify_rainmeter=notify_rainmeter,
+            refresh_skins=False,
+            verbose=verbose,
+        )
+        if res.updated:
+            pending_refresh[0] = True
+        return res.message
+
+    active_update_handler = _default_update_handler if update_handler is None else update_handler
 
     try:
         if contents is None:
@@ -1390,6 +1510,7 @@ def _execute_fairy_contents(
                     str(raw_text).strip(),
                     custom_apps=custom_apps,
                     launcher=launcher,
+                    update_handler=active_update_handler,
                 )
                 succeeded = True
     except ImportError as exc:
@@ -1429,6 +1550,9 @@ def _execute_fairy_contents(
         elif notify_rainmeter and is_speech_token_current(token_path, token):
             notify_rainmeter_ring(rainmeter_exe, ring_config, state=0, speak_ticks=0)
 
+        if pending_refresh[0] and notify_rainmeter:
+            notify_rainmeter_refresh(rainmeter_exe, ring_config, terminal_config)
+
     return result_text
 
 
@@ -1446,6 +1570,7 @@ def ask_fairy(
     thinking_level: str | None = None,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
+    update_handler: Callable[[str], str] | None = None,
     tts_enabled: bool | None = None,
     tts_voice: str | None = None,
     tts_rate: str | None = None,
@@ -1471,6 +1596,7 @@ def ask_fairy(
         thinking_level=thinking_level,
         custom_apps=custom_apps,
         launcher=launcher,
+        update_handler=update_handler,
         tts_enabled=tts_enabled,
         tts_voice=tts_voice,
         tts_rate=tts_rate,
@@ -1498,6 +1624,7 @@ def ask_fairy_audio(
     thinking_level: str | None = None,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
+    update_handler: Callable[[str], str] | None = None,
     tts_enabled: bool | None = None,
     tts_voice: str | None = None,
     tts_rate: str | None = None,
@@ -1527,6 +1654,7 @@ def ask_fairy_audio(
         thinking_level=thinking_level,
         custom_apps=custom_apps,
         launcher=launcher,
+        update_handler=update_handler,
         tts_enabled=tts_enabled,
         tts_voice=tts_voice,
         tts_rate=tts_rate,

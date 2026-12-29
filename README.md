@@ -8,9 +8,9 @@ Zenless Zone Zero (绝区零) themed Windows desktop suite built with native **R
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
+| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice, official GitHub Releases auto-updater, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
 | `04_Fairy_Terminal/CoreRing/` | Ready | 60FPS Direct2D Fairy H.D.D. Eye with Standby / Thinking / outward-wave Speaking states |
-| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, `MIC` push-to-talk, and `WAKE OFF` / `WAKE ON` toggle |
+| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, `MIC` push-to-talk, `WAKE OFF` / `WAKE ON` toggle, and `NEW vX.Y.Z` update badge |
 | `01_SystemMonitor/` | Planned | Reserved for CPU / GPU / RAM bars |
 | `02_Clock_Weather/` | Planned | Reserved for stylized ZZZ typography clock & date |
 | `03_QuickLaunch_Files/` | Planned | Reserved for app shortcuts & file management tiles |
@@ -22,8 +22,10 @@ ZZZ_Desktop/
 ├── @Resources/
 │   ├── Fonts/                  # Optional custom .ttf/.otf fonts (auto-loaded by Rainmeter)
 │   ├── Variables.inc           # Shared RGBA colors, typography, chamfer metrics, config names
+│   ├── VERSION                 # Installed suite version compared against GitHub Releases
 │   ├── fairy_apps.json         # Optional custom allowlisted app aliases (shell=False)
 │   ├── fairy_backend.py        # Gemini API bridge, native audio input, Rainmeter bang notifier & safe [CMD:...] handler
+│   ├── fairy_updater.py        # Official GitHub Releases checker & safe Git/ZIP self-updater
 │   ├── fairy_voice.py          # Offline Vosk "Hi Fairy" wake-word daemon & push-to-talk microphone capture
 │   └── fairy_output.txt        # UTF-8 IPC bridge file created at runtime (git-ignored)
 ├── 01_SystemMonitor/           # Reserved for CPU/GPU/RAM skins
@@ -139,6 +141,29 @@ setx FAIRY_VAD_THRESHOLD "0.025"            # manual RMS threshold (unset = auto
 setx FAIRY_VOSK_MODEL_PATH "D:\models\vosk-model-small-en-us-0.15"
 setx FAIRY_CHIME "on"                       # set to "off" to silence confirmation beeps
 ```
+
+## Official Version Updates (GitHub Releases)
+
+Fairy checks published **non-draft, non-prerelease GitHub Releases** (`/repos/Heliopoliz/zzzdesktop/releases/latest`) against `ZZZ_Desktop/@Resources/VERSION` automatically on load and roughly every hour (`UpdateDivider=7200`, cached with ETags + TTL). Development commits on `main` never trigger false alerts.
+
+- **Desktop notification:** A persistent **`NEW vX.Y.Z`** badge appears in the Terminal header (hidden when up to date) alongside a one-time notice in `fairy_output.txt` when a new release is first detected.
+- **Update via Fairy or click:** Tell Fairy by text, `MIC`, or `"Hi Fairy"` (e.g., `"更新"`, `"帮我升级到最新版本"`, `"Update Fairy"`, `"检查更新"`), right-click the Terminal → **Check for Fairy Updates**, or click the **`NEW vX.Y.Z`** badge.
+- **Safe Git & ZIP modes:** Git-clone installs fast-forward cleanly (refusing to overwrite uncommitted edits to tracked files); standalone ZIP installs download from HTTPS GitHub hosts only, reject zip-slip paths, and preserve existing `fairy_apps.json`, `fairy_output.txt`, and `Fonts/`. Dependencies are refreshed via `pip`, an active wake-word daemon pauses and restarts automatically, and Rainmeter skins refresh after Fairy finishes speaking.
+
+```powershell
+# CLI helpers
+python ZZZ_Desktop\@Resources\fairy_updater.py --version
+python ZZZ_Desktop\@Resources\fairy_updater.py --check --no-rainmeter
+python ZZZ_Desktop\@Resources\fairy_updater.py --update --no-rainmeter
+
+# Optional persistent tuning (restart Rainmeter after setx)
+setx FAIRY_AUTO_UPDATE_CHECK "on"            # set to "off" to disable background checks
+setx FAIRY_UPDATE_REPO "Heliopoliz/zzzdesktop"
+setx FAIRY_UPDATE_INTERVAL_MINUTES "30"      # minimum 5
+setx FAIRY_GITHUB_TOKEN "<token>"            # optional, raises GitHub API rate limits
+```
+
+> **Publishing a new official release (maintainers):** Bump `ZZZ_Desktop/@Resources/VERSION` (e.g., `0.3.0`), commit and push, then publish a GitHub Release tagged `v0.3.0` (e.g., `gh release create v0.3.0 --title "v0.3.0" --generate-notes`).
 
 ## Safe `[CMD:...]` Command Parser
 
