@@ -147,6 +147,52 @@ class AudioDspAndVadTests(unittest.TestCase):
         )
         self.assertIsNotNone(wav_bytes)
 
+    def test_record_command_captures_quiet_windows_mic_speech(self):
+        # Quiet laptop/headset mic: ambient ~0.00065 RMS, speech ~0.0086 RMS (below old 0.015 floor)
+        ambient = _make_pcm_chunk(30)
+        quiet_speech = _make_pcm_chunk(400)
+        chunks = [ambient] * 3 + [quiet_speech] * 4 + [ambient] * 8
+        wav_bytes = voice.record_command_from_chunks(
+            iter(chunks),
+            chunk_duration=0.1,
+            threshold=None,
+            silence_seconds=0.5,
+            min_speech_seconds=0.3,
+        )
+        self.assertIsNotNone(wav_bytes)
+        self.assertTrue(wav_bytes.startswith(b"RIFF"))
+
+    def test_record_command_recovers_after_brief_click_before_real_speech(self):
+        quiet = _make_pcm_chunk(50)
+        click = _make_pcm_chunk(12000)
+        speech = _make_pcm_chunk(8000)
+        chunks = [quiet] * 2 + [click] + [quiet] * 5 + [speech] * 4 + [quiet] * 6
+        wav_bytes = voice.record_command_from_chunks(
+            iter(chunks),
+            chunk_duration=0.1,
+            threshold=0.05,
+            pre_speech_timeout=3.0,
+            silence_seconds=0.4,
+            min_speech_seconds=0.3,
+        )
+        self.assertIsNotNone(wav_bytes)
+        self.assertTrue(wav_bytes.startswith(b"RIFF"))
+
+    def test_compute_adaptive_threshold_scales_for_quiet_and_noisy_mics(self):
+        self.assertIsNone(voice.compute_adaptive_threshold([0.001, 0.002, 0.003]))
+
+        quiet_samples = [0.0006] * 15 + [0.009] * 5
+        quiet_th = voice.compute_adaptive_threshold(quiet_samples)
+        self.assertIsNotNone(quiet_th)
+        self.assertGreaterEqual(quiet_th, 0.002)
+        self.assertLessEqual(quiet_th, 0.005)
+
+        noisy_samples = [0.012] * 15 + [0.070] * 5
+        noisy_th = voice.compute_adaptive_threshold(noisy_samples)
+        self.assertIsNotNone(noisy_th)
+        self.assertGreaterEqual(noisy_th, 0.022)
+        self.assertLessEqual(noisy_th, 0.035)
+
 
 class WakePhraseAndModelTests(unittest.TestCase):
     def test_resolve_wake_phrases_and_grammar(self):
@@ -357,15 +403,28 @@ class LifecycleAndDaemonTests(unittest.TestCase):
         fake_rec = _FakeRecognizer()
         submitted: list[bytes] = []
         wake_states: list[bool] = []
+        events: list[str] = []
         stop_event = threading.Event()
         stream_calls = 0
 
         def fake_stream(_device, _session_stop):
             nonlocal stream_calls
             stream_calls += 1
-            if stream_calls == 1:
-                for chunk in ([quiet, quiet] + [speech] * 4 + [quiet] * 8):
-                    yield chunk
+            idx = stream_calls
+            events.append(f"open_{idx}")
+            try:
+                if idx == 1:
+                    for chunk in [quiet, quiet, quiet]:
+                        yield chunk
+                elif idx == 2:
+                    for chunk in ([quiet, quiet] + [speech] * 4 + [quiet] * 8):
+                        yield chunk
+            finally:
+                events.append(f"close_{idx}")
+
+        def fake_wake_ack():
+            events.append("wake_ack")
+            return True
 
         def fake_ask_audio(wav_bytes, **_kwargs):
             submitted.append(wav_bytes)
@@ -399,15 +458,87 @@ class LifecycleAndDaemonTests(unittest.TestCase):
                     chunk_stream_factory=fake_stream,
                     recognizer=fake_rec,
                     ask_audio_fn=fake_ask_audio,
+                    wake_ack_fn=fake_wake_ack,
                     sleep_fn=lambda _s: None,
                 )
 
             self.assertEqual(rc, 0)
+            self.assertEqual(events, ["open_1", "close_1", "wake_ack", "open_2", "close_2"])
             self.assertEqual(len(submitted), 1)
             self.assertTrue(submitted[0].startswith(b"RIFF"))
             self.assertGreaterEqual(fake_rec.reset_count, 2)
             self.assertEqual(wake_states, [True, False])
             self.assertFalse(pid_path.exists())
+
+    def test_ensure_and_play_wake_ack_caches_mp3_and_syncs_eye(self):
+        synth_calls: list[str] = []
+        ring_states: list[int] = []
+        played: list[Path] = []
+
+        def fake_synth(text, out_mp3, **_kw):
+            synth_calls.append(text)
+            Path(out_mp3).write_bytes(b"ID3wake")
+            return True
+
+        def fake_player(mp3_path):
+            played.append(Path(mp3_path))
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            first = voice.ensure_wake_ack_audio(
+                "我在",
+                voice="zh-CN-XiaoxiaoNeural",
+                rate="+6%",
+                pitch="+2Hz",
+                cache_dir=cache_dir,
+                synthesizer=fake_synth,
+            )
+            second = voice.ensure_wake_ack_audio(
+                "我在",
+                voice="zh-CN-XiaoxiaoNeural",
+                rate="+6%",
+                pitch="+2Hz",
+                cache_dir=cache_dir,
+                synthesizer=fake_synth,
+            )
+            self.assertIsNotNone(first)
+            self.assertEqual(first, second)
+            self.assertEqual(synth_calls, ["我在"])
+
+            with mock.patch.object(
+                voice.fairy_backend,
+                "notify_rainmeter_ring",
+                side_effect=lambda *_a, state, **_kw: ring_states.append(state),
+            ):
+                spoke = voice.play_wake_ack(
+                    text="我在",
+                    tts_enabled=True,
+                    chime_enabled=True,
+                    rainmeter_exe="Rainmeter.exe",
+                    ring_config=voice.fairy_backend.DEFAULT_RING_CONFIG,
+                    notify_rainmeter=True,
+                    cache_dir=cache_dir,
+                    synthesizer=fake_synth,
+                    audio_player=fake_player,
+                    sleep_fn=lambda _s: None,
+                )
+
+            self.assertTrue(spoke)
+            self.assertEqual(len(played), 1)
+            self.assertEqual(synth_calls, ["我在"])
+            self.assertEqual(ring_states, [2, 0])
+
+            with mock.patch.object(voice, "play_chime") as mock_chime:
+                fallback = voice.play_wake_ack(
+                    text="我在",
+                    tts_enabled=False,
+                    chime_enabled=True,
+                    cache_dir=cache_dir,
+                    sleep_fn=lambda _s: None,
+                )
+            self.assertFalse(fallback)
+            mock_chime.assert_called_once_with("wake", enabled=True, blocking=True)
 
     def test_cli_status_prints_stopped_or_running(self):
         buf = io.StringIO()

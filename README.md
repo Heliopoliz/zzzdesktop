@@ -114,7 +114,7 @@ setx FAIRY_TTS_PITCH "+2Hz"
 ### Voice Input ("Hi Fairy" Wake Word & Push-to-Talk)
 `Fairy_Terminal.ini` includes two voice controls beside the input box (powered by `fairy_voice.py` and Gemini native `audio/wav` input, supporting Chinese, English, and mixed commands):
 - **`MIC`** — One-shot push-to-talk capture (pauses any active wake listener while recording, auto-stops on silence, plays brief Windows chimes, and sends the audio straight to Gemini).
-- **`WAKE OFF` / `WAKE ON`** — Toggles the background offline **Vosk** wake-word daemon (`"Hi Fairy"`, `"Hey Fairy"`, `"Hello Fairy"`, `"OK Fairy"`). Zero idle API calls; on first enable it automatically downloads `vosk-model-small-en-us-0.15` (~40 MB) to `%LOCALAPPDATA%\ZZZ_Desktop\models\`.
+- **`WAKE OFF` / `WAKE ON`** — Toggles the background offline **Vosk** wake-word daemon (`"Hi Fairy"`, `"Hey Fairy"`, `"Hello Fairy"`, `"OK Fairy"`). Zero idle API calls; on first enable it automatically downloads `vosk-model-small-en-us-0.15` (~40 MB) to `%LOCALAPPDATA%\ZZZ_Desktop\models\`. When triggered, Fairy replies with a cached spoken **`"我在"`** (with Eye Speaking ripple; falls back to chime if muted/offline) before recording your command.
 
 ```powershell
 # Inspect microphone device indexes
@@ -136,8 +136,10 @@ python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --audio-file path\
 
 # Optional persistent tuning (restart Rainmeter after setx)
 setx FAIRY_WAKE_PHRASES "hi fairy,hey fairy"
+setx FAIRY_WAKE_ACK "on"                    # set to "off" to use chime only instead of spoken "我在"
+setx FAIRY_WAKE_ACK_TEXT "我在"             # customize the spoken wake reply
 setx FAIRY_MIC_DEVICE "1"                   # index or partial device name
-setx FAIRY_VAD_THRESHOLD "0.025"            # manual RMS threshold (unset = auto-calibrate)
+setx FAIRY_VAD_THRESHOLD "0.008"            # manual RMS threshold (unset = auto-calibrate)
 setx FAIRY_VOSK_MODEL_PATH "D:\models\vosk-model-small-en-us-0.15"
 setx FAIRY_CHIME "on"                       # set to "off" to silence confirmation beeps
 ```

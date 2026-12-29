@@ -207,7 +207,7 @@ Rainmeter loads fonts in `@Resources\Fonts\` automatically when the skin loads �
   - `打开记事本` — Launches Notepad safely via allowlist (`shell=False`) and appends `[EXEC] 已启动: notepad`.
 - **Test voice input (`MIC` and `WAKE` buttons):**
   - Click **`MIC`** next to the input bar, wait for the chime, and speak a command in Chinese or English (recording stops automatically after a brief pause).
-  - Click **`WAKE OFF`** to toggle it to **`WAKE ON`**, then say **`"Hi Fairy"`**, wait for the chime, and speak your command. Click **`WAKE ON`** again to stop background listening.
+  - Click **`WAKE OFF`** to toggle it to **`WAKE ON`**, then say **`"Hi Fairy"`**, wait for Fairy to reply **`"我在"`** (or the chime if offline/muted), and speak your command. Click **`WAKE ON`** again to stop background listening.
 - **Check or install official updates:**
   - Right-click the Terminal skin → **Check for Fairy Updates**, or ask Fairy by text/voice: `检查更新` / `帮我更新到最新版本` / `Update Fairy`.
   - When a new official GitHub Release is published, a **`NEW vX.Y.Z`** badge appears in the Terminal header (click it or ask Fairy to update).
@@ -230,8 +230,10 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_TTS_RATE` | `+6%` | Speech speed adjustment (e.g., `+0%`, `+12%`, `-5%`). |
 | `FAIRY_TTS_PITCH` | `+2Hz` | Speech pitch adjustment (e.g., `+0Hz`, `+4Hz`, `-2Hz`). |
 | `FAIRY_WAKE_PHRASES` | `hi fairy,hey fairy,hello fairy,ok fairy` | Comma-separated offline Vosk wake phrases. |
+| `FAIRY_WAKE_ACK` | `on` | Set to `off` to use a chime only instead of spoken `"我在"` after wake word. |
+| `FAIRY_WAKE_ACK_TEXT` | `我在` | Customize the cached spoken wake acknowledgement phrase. |
 | `FAIRY_MIC_DEVICE` | *(system default)* | Microphone index or partial name from `fairy_voice.py --list-devices`. |
-| `FAIRY_VAD_THRESHOLD` | *(auto-calibrated)* | Manual RMS speech detection threshold (e.g., `0.025`). |
+| `FAIRY_VAD_THRESHOLD` | *(auto-calibrated)* | Manual RMS speech detection threshold (e.g., `0.008`). |
 | `FAIRY_VOSK_MODEL_PATH` | `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` | Custom local directory for the offline Vosk model. |
 | `FAIRY_CHIME` | `on` | Set to `off` to silence Windows confirmation beeps. |
 | `FAIRY_AUTO_UPDATE_CHECK` | `on` | Set to `off` to disable background GitHub Release update checks. |
@@ -300,7 +302,7 @@ Then right-click Rainmeter's tray icon → **Refresh all**.
 | Typing in the Terminal and pressing Enter does nothing | Rainmeter may not find `pythonw.exe` on `PATH`. Run `where.exe pythonw` in PowerShell, then put the full path into `PythonExe=` inside `ZZZ_Desktop\@Resources\Variables.inc` and refresh Rainmeter. |
 | `fairy_output.txt` is missing after cloning | Normal — `ZZZ_Desktop/@Resources/fairy_output.txt` is created automatically on your first query and intentionally ignored by Git. |
 | `MIC` or `WAKE` hears nothing / microphone permission error | Enable desktop app access under **Windows Settings → Privacy & security → Microphone → Let desktop apps access your microphone**. |
-| Wrong microphone picked or recording stops too early/late | Run `python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices`, set `setx FAIRY_MIC_DEVICE "<index>"`, and optionally tune `setx FAIRY_VAD_THRESHOLD "0.025"`. Restart Rainmeter afterward. |
+| Wrong microphone picked or recording stops too early/late | Run `python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices` to pick the right mic (`setx FAIRY_MIC_DEVICE "<index>"`). Run `--once --no-rainmeter --verbose` or `--daemon --no-rainmeter --verbose` to see `vad threshold=... max_rms=...`, and tune `setx FAIRY_VAD_THRESHOLD "0.008"` if needed. Restart Rainmeter afterward. |
 | First-run Vosk model download fails or is slow | Download `vosk-model-small-en-us-0.15.zip` manually from `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip`, unzip it to `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` (or point `FAIRY_VOSK_MODEL_PATH` to the extracted folder). |
 | Auto-update says `检测到本地代码存在未提交修改` | In Git-clone installs, Fairy refuses to overwrite uncommitted edits to tracked files. Commit or `git stash` your local edits, then ask Fairy to update again. |
 | Update check reports `GitHub API 请求受限 (HTTP 403/429)` | Unauthenticated GitHub API requests share an IP rate limit. Wait and retry later, or set `setx FAIRY_GITHUB_TOKEN "<your_token>"` (read-only public access) and restart Rainmeter. |
