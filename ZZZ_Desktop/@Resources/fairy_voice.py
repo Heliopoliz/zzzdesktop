@@ -479,13 +479,13 @@ def compute_adaptive_threshold(recent_rms: list[float] | deque[float]) -> float 
     if len(recent_rms) < 4:
         return None
     vals = sorted(float(v) for v in recent_rms)
-    ambient_rms = vals[len(vals) // 4]
+    ambient_rms = vals[len(vals) // 5]
     wake_rms = vals[min(len(vals) - 1, int(len(vals) * 0.9))]
     if wake_rms <= max(ambient_rms * 2.0, 0.002):
         return None
     candidate = max(
-        ambient_rms * 2.2,
-        min(wake_rms * 0.35, ambient_rms + (wake_rms - ambient_rms) * 0.30),
+        ambient_rms * 1.8,
+        min(wake_rms * 0.18, ambient_rms + (wake_rms - ambient_rms) * 0.20),
     )
     return max(0.002, min(DEFAULT_VAD_MAX_THRESHOLD, candidate))
 
@@ -504,7 +504,7 @@ def record_command_from_chunks(
     normalize: bool = True,
     verbose: bool = False,
 ) -> bytes | None:
-    """Capture a single spoken command from raw PCM16 chunks using energy-based VAD."""
+    """Capture a single spoken command from raw PCM16 chunks using hysteresis energy VAD."""
     if chunk_duration <= 0:
         raise ValueError("chunk_duration must be positive")
 
@@ -512,6 +512,7 @@ def record_command_from_chunks(
     recorded: list[bytes] = []
     calibration_rms: list[float] = []
     active_threshold = threshold
+    sustain_threshold = (active_threshold * 0.65) if active_threshold is not None else None
 
     speech_started = False
     speech_chunks = 0
@@ -542,8 +543,10 @@ def record_command_from_chunks(
                 noise_floor = min(calibration_rms)
                 active_threshold = max(
                     DEFAULT_VAD_MIN_THRESHOLD,
-                    min(DEFAULT_VAD_MAX_THRESHOLD, noise_floor * 2.2),
+                    noise_floor * 1.35,
+                    min(DEFAULT_VAD_MAX_THRESHOLD, noise_floor * 1.8),
                 )
+                sustain_threshold = active_threshold * 0.65
 
             if rms >= active_threshold:
                 speech_started = True
@@ -558,7 +561,7 @@ def record_command_from_chunks(
         else:
             recorded.append(chunk)
             recorded_chunks += 1
-            if active_threshold is not None and rms >= active_threshold:
+            if sustain_threshold is not None and rms >= sustain_threshold:
                 speech_chunks += 1
                 silent_chunks = 0
             else:
@@ -583,8 +586,9 @@ def record_command_from_chunks(
     if not captured:
         fairy_backend._log_verbose(
             verbose,
-            f"vad threshold={active_threshold or 0.0:.4f} max_rms={max_rms:.4f} "
-            f"speech_chunks={speech_chunks}/{min_speech_chunks} total_chunks={total_chunks} captured=False",
+            f"vad onset={active_threshold or 0.0:.4f} sustain={sustain_threshold or 0.0:.4f} "
+            f"max_rms={max_rms:.4f} speech_chunks={speech_chunks}/{min_speech_chunks} "
+            f"total_chunks={total_chunks} captured=False",
         )
         return None
 
@@ -595,9 +599,9 @@ def record_command_from_chunks(
     duration_s = (len(raw_pcm) / 2.0) / float(sample_rate) if sample_rate > 0 else 0.0
     fairy_backend._log_verbose(
         verbose,
-        f"vad threshold={active_threshold or 0.0:.4f} max_rms={max_rms:.4f} "
-        f"speech_chunks={speech_chunks}/{min_speech_chunks} total_chunks={total_chunks} "
-        f"duration={duration_s:.2f}s gain={gain:.2f}x captured=True",
+        f"vad onset={active_threshold or 0.0:.4f} sustain={sustain_threshold or 0.0:.4f} "
+        f"max_rms={max_rms:.4f} speech_chunks={speech_chunks}/{min_speech_chunks} "
+        f"total_chunks={total_chunks} duration={duration_s:.2f}s gain={gain:.2f}x captured=True",
     )
     return pcm16_to_wav_bytes(raw_pcm, sample_rate=sample_rate)
 

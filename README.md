@@ -8,7 +8,7 @@ Zenless Zone Zero (绝区零) themed Windows desktop suite built with native **R
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice, official GitHub Releases auto-updater, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
+| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with optional Google Search grounding (`FAIRY_WEB_SEARCH`), free `wttr.in` weather (`[CMD:WEATHER]`), native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice with retry, official GitHub Releases auto-updater, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
 | `04_Fairy_Terminal/CoreRing/` | Ready | 60FPS Direct2D Fairy H.D.D. Eye with Standby / Thinking / outward-wave Speaking states |
 | `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, `MIC` push-to-talk, `WAKE OFF` / `WAKE ON` toggle, and `NEW vX.Y.Z` update badge |
 | `01_SystemMonitor/` | Planned | Reserved for CPU / GPU / RAM bars |
@@ -69,6 +69,8 @@ For full walkthroughs, ZIP install, font tips, and troubleshooting, see **[`SETU
    setx FAIRY_THINKING_LEVEL "low"                                      # minimal|low|medium|high|xhigh|default
    setx FAIRY_FALLBACK_MODELS "gemini-4-hydrogen,gemini-3.5-flash-lite" # or "none" to disable
    setx FAIRY_HTTP_TIMEOUT_MS "20000"                                   # per-model timeout in ms (min 1000)
+   setx FAIRY_WEB_SEARCH "on"                                           # Google Search grounding (auto-fallback if unsupported)
+   setx FAIRY_LOCATION "Shanghai"                                       # optional default city for free wttr.in [CMD:WEATHER]
    ```
 4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
 5. Refresh Rainmeter and load both skins:
@@ -140,7 +142,7 @@ setx FAIRY_WAKE_PHRASES "hi fairy,hey fairy"
 setx FAIRY_WAKE_ACK "on"                    # set to "off" to use chime only instead of spoken "我在"
 setx FAIRY_WAKE_ACK_TEXT "我在"             # customize the spoken wake reply
 setx FAIRY_MIC_DEVICE "1"                   # index or partial device name
-setx FAIRY_VAD_THRESHOLD "0.008"            # manual RMS threshold (unset = auto-calibrate)
+setx FAIRY_VAD_THRESHOLD "0.005"            # manual RMS onset threshold (unset = auto-calibrate)
 setx FAIRY_VOSK_MODEL_PATH "D:\models\vosk-model-small-en-us-0.15"
 setx FAIRY_CHIME "on"                       # set to "off" to silence confirmation beeps
 ```
@@ -171,6 +173,9 @@ setx FAIRY_GITHUB_TOKEN "<token>"            # optional, raises GitHub API rate 
 ## Safe `[CMD:...]` Command Parser
 
 Fairy's persona can append up to 3 `[CMD:...]` tags to a reply. The backend strips the tags before writing the text to `fairy_output.txt`, executes each allowed command **without a shell** (`shell=False`), and appends concise status lines.
+
+### Live Weather Tag (Zero API Key)
+- `[CMD:WEATHER]` / `[CMD:WEATHER:城市名]` (`天气`, `实时天气`) — fetches current conditions from free `wttr.in` (uses `FAIRY_LOCATION` or IP geolocation when omitted; read aloud by TTS).
 
 ### Hardware Metrics Tags
 - `[CMD:SYSINFO]` (`system`, `status`, `hw`, `hardware`, `系统`, `系统信息`, `状态`, `硬件`)

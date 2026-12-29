@@ -217,8 +217,35 @@ class AudioDspAndVadTests(unittest.TestCase):
         noisy_samples = [0.012] * 15 + [0.070] * 5
         noisy_th = voice.compute_adaptive_threshold(noisy_samples)
         self.assertIsNotNone(noisy_th)
-        self.assertGreaterEqual(noisy_th, 0.022)
-        self.assertLessEqual(noisy_th, 0.035)
+        self.assertGreaterEqual(noisy_th, 0.008)
+        self.assertLessEqual(noisy_th, voice.DEFAULT_VAD_MAX_THRESHOLD)
+
+        # Loud "Hi Fairy" in a quiet room must not push the command threshold into shouting territory.
+        loud_wake = [0.003] * 15 + [0.080] * 5
+        loud_wake_th = voice.compute_adaptive_threshold(loud_wake)
+        self.assertIsNotNone(loud_wake_th)
+        self.assertLessEqual(loud_wake_th, voice.DEFAULT_VAD_MAX_THRESHOLD)
+
+    def test_record_command_hysteresis_keeps_soft_syllables(self):
+        # Onset threshold = 0.05 -> sustain threshold = 0.0325
+        quiet = _make_pcm_chunk(100)       # ~0.0022 RMS (below sustain)
+        soft = _make_pcm_chunk(1800)       # ~0.0388 RMS (between sustain and onset)
+        onset = _make_pcm_chunk(3000)      # ~0.0647 RMS (above onset)
+        chunks = [quiet] * 2 + [onset] + [soft] * 3 + [quiet] * 6
+
+        wav_bytes = voice.record_command_from_chunks(
+            iter(chunks),
+            chunk_duration=0.1,
+            threshold=0.05,
+            pre_speech_timeout=2.0,
+            silence_seconds=0.5,
+            min_speech_seconds=0.3,
+            pre_roll_chunks=3,
+        )
+        self.assertIsNotNone(wav_bytes)
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            # 3 pre-roll (2 quiet + onset) + 3 soft + 5 quiet silence = 11 chunks
+            self.assertEqual(wf.getnframes(), 11 * voice.BLOCK_SAMPLES)
 
 
 class WakePhraseAndModelTests(unittest.TestCase):

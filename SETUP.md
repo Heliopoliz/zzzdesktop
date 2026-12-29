@@ -225,6 +225,8 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_FALLBACK_MODELS` | `gemini-4-hydrogen,gemini-3.5-flash-lite` | Comma-separated fallback models on `429`/`503`/`504`/timeout. Set to `none` to disable. |
 | `FAIRY_THINKING_LEVEL` | `low` | `minimal`, `low`, `medium`, `high`, `xhigh`, or `default` (auto-clamped per model). |
 | `FAIRY_HTTP_TIMEOUT_MS` | `20000` | Per-model HTTP timeout in milliseconds (minimum `1000`). |
+| `FAIRY_WEB_SEARCH` | `on` | Enables Gemini Google Search grounding for real-time info (auto-retries without tools on unsupported tiers). Set to `off` to disable. |
+| `FAIRY_LOCATION` | *(auto IP)* | Default city used by free zero-key `[CMD:WEATHER]` (`wttr.in`) when no city is spoken/specified (e.g., `Shanghai`). |
 | `FAIRY_TTS` | `edge` (enabled) | Set to `off` (or `0`, `false`, `no`, `none`, `disabled`) to mute voice output globally. |
 | `FAIRY_TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | Any `edge-tts` voice (e.g., `zh-CN-XiaoyiNeural`, `en-US-AriaNeural`). |
 | `FAIRY_TTS_RATE` | `+6%` | Speech speed adjustment (e.g., `+0%`, `+12%`, `-5%`). |
@@ -234,7 +236,7 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_WAKE_ACK` | `on` | Set to `off` to use a chime only instead of spoken `"我在"` after wake word. |
 | `FAIRY_WAKE_ACK_TEXT` | `我在` | Customize the cached spoken wake acknowledgement phrase. |
 | `FAIRY_MIC_DEVICE` | *(system default)* | Microphone index or partial name from `fairy_voice.py --list-devices`. |
-| `FAIRY_VAD_THRESHOLD` | *(auto-calibrated)* | Manual RMS speech detection threshold (e.g., `0.008`). |
+| `FAIRY_VAD_THRESHOLD` | *(auto-calibrated)* | Manual RMS onset threshold for hysteresis VAD (e.g., `0.005`). |
 | `FAIRY_VOSK_MODEL_PATH` | `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` | Custom local directory for the offline Vosk model. |
 | `FAIRY_CHIME` | `on` | Set to `off` to silence Windows confirmation beeps. |
 | `FAIRY_AUTO_UPDATE_CHECK` | `on` | Set to `off` to disable background GitHub Release update checks. |
@@ -299,11 +301,11 @@ Then right-click Rainmeter's tray icon → **Refresh all**.
 | `The system cannot find the path specified.` on `mklink /J` | Your `Documents` folder is redirected by OneDrive or `Rainmeter\Skins` doesn't exist yet. Use the exact Option A PowerShell block above (`GetFolderPath("MyDocuments")` + `New-Item -Force`). |
 | `503 UNAVAILABLE` / high demand or slow replies | New free-tier Gemini models (`gemini-helium`, `gemini-3.8-flash`) spike under load. Keep the default `gemini-4-hydrogen` (`thinking_level=low`) with fallback to `gemini-3.5-flash-lite`. Run with `--verbose` to check per-model latency and `thoughts_tokens`. Also avoid clicking inside PowerShell while a command runs (QuickEdit pauses output until you press Enter). |
 | `404 NOT_FOUND` on a model name | That model may be retired for your key (e.g., `gemini-2.5-flash`). Run `--list-models` and clear any old `FAIRY_MODEL` override. |
-| Fairy replies in text, but no voice plays | Verify `edge-tts` is installed (`python -m pip install -r requirements.txt`), confirm internet access, and run Step 4b (`--speak`). If offline, Fairy automatically falls back to timed visual Speaking animation. |
+| Fairy replies in text, but no voice plays | Verify `edge-tts` is installed (`python -m pip install -r requirements.txt`), confirm internet access, and run Step 4b with `--verbose` (`python ZZZ_Desktop\@Resources\fairy_backend.py --no-rainmeter --verbose --speak "测试"`) to see retry or Windows MCI error details. Fairy automatically retries transient `edge-tts` drops; if still offline, it falls back to timed visual Speaking animation. |
 | Typing in the Terminal and pressing Enter does nothing | Rainmeter may not find `pythonw.exe` on `PATH`. Run `where.exe pythonw` in PowerShell, then put the full path into `PythonExe=` inside `ZZZ_Desktop\@Resources\Variables.inc` and refresh Rainmeter. |
 | `fairy_output.txt` is missing after cloning | Normal — `ZZZ_Desktop/@Resources/fairy_output.txt` is created automatically on your first query and intentionally ignored by Git. |
 | `MIC` or `WAKE` hears nothing / microphone permission error | Enable desktop app access under **Windows Settings → Privacy & security → Microphone → Let desktop apps access your microphone**. |
-| Wrong microphone picked or recording stops too early/late | Run `python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices` to pick the right mic (`setx FAIRY_MIC_DEVICE "<index>"`). Run `--once --no-rainmeter --verbose` or `--daemon --no-rainmeter --verbose` to see `vad threshold=... max_rms=...`, and tune `setx FAIRY_VAD_THRESHOLD "0.008"` if needed. Restart Rainmeter afterward. |
+| Wrong microphone picked or recording stops too early/late | Run `python ZZZ_Desktop\@Resources\fairy_voice.py --list-devices` to pick the right mic (`setx FAIRY_MIC_DEVICE "<index>"`). Run `--once --no-rainmeter --verbose` or `--daemon --no-rainmeter --verbose` to see `vad onset=... sustain=... max_rms=...`, and tune `setx FAIRY_VAD_THRESHOLD "0.005"` if needed. Restart Rainmeter afterward. |
 | First-run Vosk model download fails or is slow | Download `vosk-model-small-en-us-0.15.zip` manually from `https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip`, unzip it to `%LOCALAPPDATA%\ZZZ_Desktop\models\vosk-model-small-en-us-0.15` (or point `FAIRY_VOSK_MODEL_PATH` to the extracted folder). |
 | Auto-update says `检测到本地代码存在未提交修改` | In Git-clone installs, Fairy refuses to overwrite uncommitted edits to tracked files. Commit or `git stash` your local edits, then ask Fairy to update again. |
 | Update check reports `GitHub API 请求受限 (HTTP 403/429)` | Unauthenticated GitHub API requests share an IP rate limit. Wait and retry later, or set `setx FAIRY_GITHUB_TOKEN "<your_token>"` (read-only public access) and restart Rainmeter. |

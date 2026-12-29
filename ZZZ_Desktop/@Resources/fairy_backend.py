@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 from typing import Any, Callable
+import urllib.parse
+import urllib.request
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_OUTPUT_PATH = SCRIPT_DIR / "fairy_output.txt"
@@ -44,11 +46,15 @@ UNSAFE_ALIAS_PATTERN = re.compile(r"[;&|<>`$\r\n\x00/\\:'\"]")
 
 FAIRY_PERSONA = """
 你是《绝区零》中的高智能AI助手“Fairy”。称呼用户为“主人”或“绳匠”。
-性格特征：冷静、理性、偶尔带有一丝优雅的毒舌，绝对服从主人的指令，但会顺便吐槽主人的作息或硬件负载。
-回复要求：简明扼要，像终端系统播报一样干练（控制在80字以内），不要使用颜文字。
+性格特征：冷静、理性、偶尔带有一丝优雅的毒舌，绝对服从主人的指令。
+回复要求：
+- 简明扼要，像终端系统播报一样干练（控制在80字以内），不要使用颜文字。
+- 直接回答主人的实际问题；不要主动扯到电脑硬件、系统状态或作息，除非主人明确问起。
+- 若启用了联网搜索工具，直接利用搜索结果回答实时天气、新闻、时间或其他最新信息，并用一句话总结。
 指令标签协议（仅在用户明确要求时附带在回复末尾，最多3个）：
 - 打开受支持的本地应用时附带：[CMD:应用名称]（如 notepad、calc、explorer、taskmgr、mspaint、terminal、settings、snip、edge、chrome、firefox、vscode、steam、discord、spotify、wechat、qq 或对应中文名称）。
-- 查询硬件状态时附带：[CMD:SYSINFO]、[CMD:CPU]、[CMD:RAM]、[CMD:GPU]、[CMD:DISK] 或 [CMD:BATTERY]。
+- 仅当主人明确询问电脑硬件或系统状态时附带：[CMD:SYSINFO]、[CMD:CPU]、[CMD:RAM]、[CMD:GPU]、[CMD:DISK] 或 [CMD:BATTERY]。
+- 主人询问实时天气且你无法直接从搜索结果获取数据时附带：[CMD:WEATHER]（指定城市时用 [CMD:WEATHER:城市名]）。
 - 查询当前版本或检查官方新版本时附带：[CMD:CHECK_UPDATE]；用户要求更新或升级 Fairy 到最新版本时附带：[CMD:UPDATE]。
 """.strip()
 
@@ -106,6 +112,8 @@ BUILTIN_UPDATE_ALIASES: dict[str, str] = {
     "更新fairy": "UPDATE",
     "升级fairy": "UPDATE",
 }
+
+BUILTIN_WEATHER_ALIASES: frozenset[str] = frozenset({"weather", "天气", "实时天气"})
 
 # Each entry maps a canonical app name to:
 #   - aliases: tuple of lowercase English/Chinese trigger names
@@ -583,28 +591,54 @@ def synthesize_edge_tts(
     pitch: str = DEFAULT_TTS_PITCH,
     timeout: float = 15.0,
     lead_silence_ms: int | None = None,
+    retries: int = 2,
+    verbose: bool = False,
 ) -> bool:
-    """Synthesize speech MP3 via edge-tts (lazy import) with leading silence padding."""
+    """Synthesize speech MP3 via edge-tts (lazy import) with retry and leading silence padding."""
+    attempts = max(1, int(retries))
+    target = Path(output_mp3)
     try:
         import edge_tts  # type: ignore
-
-        async def _run() -> None:
-            communicator = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-            await communicator.save(str(output_mp3))
-
-        asyncio.run(asyncio.wait_for(_run(), timeout=timeout))
-        target = Path(output_mp3)
-        if not target.is_file() or target.stat().st_size <= 0:
-            return False
-        resolved_lead = resolve_tts_lead_silence_ms(lead_silence_ms)
-        if resolved_lead > 0:
-            raw_mp3 = target.read_bytes()
-            padded_mp3 = prepend_mp3_silence(raw_mp3, lead_ms=resolved_lead)
-            if padded_mp3 is not raw_mp3:
-                target.write_bytes(padded_mp3)
-        return True
-    except (ImportError, asyncio.TimeoutError, Exception):
+    except ImportError as exc:
+        _log_verbose(verbose, f"tts import failed: {exc}")
         return False
+
+    async def _run() -> None:
+        communicator = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+        await communicator.save(str(target))
+
+    for attempt in range(1, attempts + 1):
+        try:
+            if target.exists():
+                target.unlink(missing_ok=True)
+            asyncio.run(asyncio.wait_for(_run(), timeout=timeout))
+            size = target.stat().st_size if target.is_file() else 0
+            if size < 256:
+                _log_verbose(verbose, f"tts attempt {attempt}/{attempts} produced too little audio ({size} bytes)")
+            else:
+                resolved_lead = resolve_tts_lead_silence_ms(lead_silence_ms)
+                if resolved_lead > 0:
+                    raw_mp3 = target.read_bytes()
+                    padded_mp3 = prepend_mp3_silence(raw_mp3, lead_ms=resolved_lead)
+                    if padded_mp3 is not raw_mp3:
+                        target.write_bytes(padded_mp3)
+                _log_verbose(verbose, f"tts ok attempt={attempt}/{attempts} bytes={target.stat().st_size}")
+                return True
+        except Exception as exc:
+            _log_verbose(verbose, f"tts attempt {attempt}/{attempts} failed: {type(exc).__name__}: {exc}")
+        if attempt < attempts:
+            time.sleep(0.35)
+    return False
+
+
+def _format_mci_error(code: int) -> str:
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        ctypes.windll.winmm.mciGetErrorStringW(code, buf, len(buf))  # type: ignore[attr-defined]
+        msg = buf.value.strip()
+        return f"{code} ({msg})" if msg else str(code)
+    except Exception:
+        return str(code)
 
 
 def _play_audio_windows_mci(
@@ -612,25 +646,33 @@ def _play_audio_windows_mci(
     *,
     is_superseded: Callable[[], bool] | None = None,
     max_seconds: float = 60.0,
+    verbose: bool = False,
 ) -> bool:
     """Play an MP3 natively on Windows via winmm MCI without external tools."""
     try:
         mci = ctypes.windll.winmm.mciSendStringW  # type: ignore[attr-defined]
-    except Exception:
+    except Exception as exc:
+        _log_verbose(verbose, f"mci unavailable: {exc}")
         return False
 
     alias = f"fairy_tts_{os.getpid()}_{time.time_ns() % 1000000}"
     opened = False
     try:
         open_cmd = f'open "{audio_path}" type mpegvideo alias {alias}'
-        if mci(open_cmd, None, 0, 0) != 0:
+        rc = mci(open_cmd, None, 0, 0)
+        if rc != 0:
+            _log_verbose(verbose, f"mci open failed: {_format_mci_error(rc)}")
             return False
         opened = True
 
         mci(f"set {alias} time format milliseconds", None, 0, 0)
         mci(f"seek {alias} to start", None, 0, 0)
-        if mci(f"play {alias} from 0", None, 0, 0) != 0:
-            if mci(f"play {alias}", None, 0, 0) != 0:
+        rc_play = mci(f"play {alias} from 0", None, 0, 0)
+        if rc_play != 0:
+            _log_verbose(verbose, f"mci play from 0 failed: {_format_mci_error(rc_play)}, retrying plain play")
+            rc_play2 = mci(f"play {alias}", None, 0, 0)
+            if rc_play2 != 0:
+                _log_verbose(verbose, f"mci play failed: {_format_mci_error(rc_play2)}")
                 return False
 
         status_buf = ctypes.create_unicode_buffer(64)
@@ -648,7 +690,8 @@ def _play_audio_windows_mci(
         else:
             mci(f"stop {alias}", None, 0, 0)
         return True
-    except Exception:
+    except Exception as exc:
+        _log_verbose(verbose, f"mci exception: {type(exc).__name__}: {exc}")
         return False
     finally:
         if opened:
@@ -663,6 +706,7 @@ def play_audio_file(
     *,
     is_superseded: Callable[[], bool] | None = None,
     max_seconds: float = 60.0,
+    verbose: bool = False,
 ) -> bool:
     """Play a synthesized MP3 file natively on Windows or via common POSIX players."""
     target = Path(audio_path)
@@ -670,7 +714,12 @@ def play_audio_file(
         return False
 
     if sys.platform == "win32":
-        return _play_audio_windows_mci(target, is_superseded=is_superseded, max_seconds=max_seconds)
+        return _play_audio_windows_mci(
+            target,
+            is_superseded=is_superseded,
+            max_seconds=max_seconds,
+            verbose=verbose,
+        )
 
     candidates = [
         ("afplay", [str(target)]),
@@ -718,6 +767,7 @@ def speak_text(
     token: str | None = None,
     tts_synthesizer: Callable[..., bool] | None = None,
     audio_player: Callable[..., bool] | None = None,
+    verbose: bool = False,
 ) -> bool:
     """Synthesize and play Fairy dialogue, syncing Speaking/Standby states if requested."""
     speakable = extract_speakable_text(text)
@@ -739,16 +789,18 @@ def speak_text(
         ) as fh:
             temp_mp3 = Path(fh.name)
 
-        if not synth_fn(
-            speakable,
-            temp_mp3,
-            voice=active_voice,
-            rate=active_rate,
-            pitch=active_pitch,
-        ):
+        synth_kwargs: dict[str, Any] = {
+            "voice": active_voice,
+            "rate": active_rate,
+            "pitch": active_pitch,
+        }
+        if synth_fn is synthesize_edge_tts:
+            synth_kwargs["verbose"] = verbose
+        if not synth_fn(speakable, temp_mp3, **synth_kwargs):
             return False
 
         if not is_speech_token_current(speech_token_path, active_token):
+            _log_verbose(verbose, "tts playback skipped (superseded by newer request)")
             return False
 
         if notify_rainmeter:
@@ -759,12 +811,14 @@ def speak_text(
                 speak_ticks=SPEAK_SAFETY_TICKS,
             )
 
-        played = bool(
-            player_fn(
-                temp_mp3,
-                is_superseded=lambda: not is_speech_token_current(speech_token_path, active_token),
-            )
-        )
+        player_kwargs: dict[str, Any] = {
+            "is_superseded": lambda: not is_speech_token_current(speech_token_path, active_token),
+        }
+        if player_fn is play_audio_file:
+            player_kwargs["verbose"] = verbose
+        played = bool(player_fn(temp_mp3, **player_kwargs))
+        if not played:
+            _log_verbose(verbose, "tts audio playback returned False")
         if played and notify_rainmeter and is_speech_token_current(speech_token_path, active_token):
             notify_rainmeter_ring(rainmeter_exe, ring_config, state=0, speak_ticks=0)
         return played
@@ -1148,16 +1202,140 @@ def _default_launch_detached(argv: list[str]) -> None:
     subprocess.Popen(argv, **popen_kwargs)
 
 
+def is_web_search_enabled(explicit: bool | None = None) -> bool:
+    """Return whether Gemini Google Search grounding is enabled."""
+    if explicit is not None:
+        return bool(explicit)
+    mode = os.environ.get("FAIRY_WEB_SEARCH", "on").strip().lower()
+    return mode not in {"0", "false", "off", "no", "none", "disabled"}
+
+
+def _is_grounding_unsupported_error(exc: Exception) -> bool:
+    """Return True if an API error indicates Google Search grounding is unavailable for this key/model."""
+    msg = str(exc).lower()
+    if not msg:
+        return False
+    mentions_tool = any(
+        needle in msg
+        for needle in ("google_search", "googlesearch", "grounding", "search tool", "tool use", "tools")
+    )
+    if not mentions_tool:
+        return False
+    return any(
+        needle in msg
+        for needle in (
+            "400",
+            "403",
+            "429",
+            "not supported",
+            "unsupported",
+            "billing",
+            "paid",
+            "quota",
+            "permission",
+            "invalid_argument",
+            "failed_precondition",
+        )
+    )
+
+
+def _parse_weather_command(raw_cmd: str) -> tuple[bool, str | None]:
+    """Match WEATHER / 天气 (with optional :city suffix). Returns (matched, city_or_none)."""
+    cleaned = raw_cmd.strip()
+    if not cleaned:
+        return False, None
+    match = re.match(r"^([^:：]+?)(?:\s*[:：]\s*(.+))?$", cleaned)
+    if not match:
+        return False, None
+    head = _normalize_alias(match.group(1))
+    if head not in BUILTIN_WEATHER_ALIASES:
+        return False, None
+    city = (match.group(2) or "").strip()
+    return True, (city or None)
+
+
+def collect_weather_info(
+    city: str | None = None,
+    *,
+    timeout: float = 6.0,
+    opener: Any | None = None,
+) -> str:
+    """Fetch current weather from wttr.in (zero API key, auto IP location if city omitted)."""
+    raw_city = (city or "").strip() or os.environ.get("FAIRY_LOCATION", "").strip()
+    if raw_city and (SHELL_META_PATTERN.search(raw_city) or len(raw_city) > 64 or "/" in raw_city or "\\" in raw_city):
+        return "[WARN] 无法识别天气城市名称。"
+
+    location_path = urllib.parse.quote(raw_city) if raw_city else ""
+    url = f"https://wttr.in/{location_path}?format=j1&lang=zh-cn"
+    req = urllib.request.Request(url, headers={"User-Agent": "ZZZ-Desktop-Fairy/1.0"})
+    http_opener = opener if opener is not None else urllib.request.build_opener()
+    try:
+        with http_opener.open(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        return f"[WARN] 获取实时天气失败：{exc}"
+
+    if not isinstance(payload, dict):
+        return "[WARN] 天气服务返回格式异常。"
+    current_list = payload.get("current_condition")
+    if not isinstance(current_list, list) or not current_list or not isinstance(current_list[0], dict):
+        return "[WARN] 天气服务未返回当前天气。"
+    cur = current_list[0]
+    area_name = raw_city
+    nearest = payload.get("nearest_area")
+    if not area_name and isinstance(nearest, list) and nearest and isinstance(nearest[0], dict):
+        area_arr = nearest[0].get("areaName")
+        if isinstance(area_arr, list) and area_arr and isinstance(area_arr[0], dict):
+            area_name = str(area_arr[0].get("value") or "").strip()
+    desc = ""
+    lang_zh = cur.get("lang_zh-cn")
+    if isinstance(lang_zh, list) and lang_zh and isinstance(lang_zh[0], dict):
+        desc = str(lang_zh[0].get("value") or "").strip()
+    if not desc:
+        wdesc = cur.get("weatherDesc")
+        if isinstance(wdesc, list) and wdesc and isinstance(wdesc[0], dict):
+            desc = str(wdesc[0].get("value") or "").strip()
+
+    temp_c = str(cur.get("temp_C") or "").strip()
+    feels_c = str(cur.get("FeelsLikeC") or "").strip()
+    humidity = str(cur.get("humidity") or "").strip()
+    wind_kmph = str(cur.get("windspeedKmph") or "").strip()
+    label = area_name or "当前位置"
+    parts: list[str] = []
+    if desc:
+        parts.append(desc)
+    if temp_c:
+        parts.append(f"{temp_c}°C")
+    if feels_c and feels_c != temp_c:
+        parts.append(f"体感 {feels_c}°C")
+    if humidity:
+        parts.append(f"湿度 {humidity}%")
+    if wind_kmph:
+        parts.append(f"风速 {wind_kmph}km/h")
+    summary = "，".join(parts) if parts else "暂无详细数据"
+    return f"[WEATHER] {label}：{summary}"
+
+
 def execute_command(
     cmd: str,
     *,
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
+    weather_handler: Callable[[str | None], str] | None = None,
 ) -> str:
     """Execute one allowlisted [CMD:...] tag safely without invoking a shell."""
     raw = cmd.strip()
-    if not raw or UNSAFE_ALIAS_PATTERN.search(raw):
+    if not raw or SHELL_META_PATTERN.search(raw):
+        return f"[DENIED] 未授权或不支持的指令: {raw}"
+
+    is_weather, weather_city = _parse_weather_command(raw)
+    if is_weather:
+        if weather_handler is not None:
+            return weather_handler(weather_city)
+        return collect_weather_info(weather_city)
+
+    if UNSAFE_ALIAS_PATTERN.search(raw):
         return f"[DENIED] 未授权或不支持的指令: {raw}"
 
     metric_kind = BUILTIN_METRICS_ALIASES.get(_normalize_alias(raw))
@@ -1196,12 +1374,19 @@ def process_fairy_reply(
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
+    weather_handler: Callable[[str | None], str] | None = None,
 ) -> str:
     """Strip [CMD:...] tags, execute them safely, and append status lines."""
     cleaned_reply, commands = parse_command_tags(raw_reply)
     apps = load_custom_apps() if (commands and custom_apps is None) else custom_apps
     status_lines = [
-        execute_command(cmd, custom_apps=apps, launcher=launcher, update_handler=update_handler)
+        execute_command(
+            cmd,
+            custom_apps=apps,
+            launcher=launcher,
+            update_handler=update_handler,
+            weather_handler=weather_handler,
+        )
         for cmd in commands
     ]
 
@@ -1342,6 +1527,7 @@ def _build_generate_config(
     *,
     model: str = DEFAULT_MODEL,
     thinking_level: str | None = DEFAULT_THINKING_LEVEL,
+    use_web_search: bool = False,
     debug_sink: list[str] | None = None,
 ) -> Any:
     kwargs: dict[str, Any] = {"system_instruction": system_instruction}
@@ -1370,10 +1556,18 @@ def _build_generate_config(
                         last_exc = second_exc
                 if "thinking_config" not in kwargs and debug_sink is not None:
                     debug_sink.append(f"thinking_config skipped ({type(last_exc).__name__}: {last_exc})")
+        if use_web_search and hasattr(types, "Tool") and hasattr(types, "GoogleSearch"):
+            try:
+                kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+            except (TypeError, ValueError) as exc:
+                if debug_sink is not None:
+                    debug_sink.append(f"google_search skipped ({type(exc).__name__}: {exc})")
         return types.GenerateContentConfig(**kwargs)
     except ImportError:
         if effective_level is not None:
             kwargs["thinking_config"] = {"thinking_level": effective_level}
+        if use_web_search:
+            kwargs["tools"] = [{"google_search": {}}]
         return kwargs
 
 
@@ -1580,10 +1774,12 @@ def _execute_fairy_contents(
 
             model_chain = resolve_model_chain(model, fallback_models=fallback_models)
             resolved_thinking_level = resolve_thinking_level(thinking_level)
+            web_search_active = is_web_search_enabled()
             _log_verbose(
                 verbose,
                 f"chain={model_chain} thinking={resolved_thinking_level or 'default'} "
-                f"timeout_ms={resolve_http_timeout_ms()} sdk={_get_genai_sdk_version()}",
+                f"web_search={web_search_active} timeout_ms={resolve_http_timeout_ms()} "
+                f"sdk={_get_genai_sdk_version()}",
             )
             response = None
             for idx, active_model in enumerate(model_chain):
@@ -1594,17 +1790,40 @@ def _execute_fairy_contents(
                     temperature=0.7,
                     model=active_model,
                     thinking_level=resolved_thinking_level,
+                    use_web_search=web_search_active,
                     debug_sink=cfg_notes,
                 )
                 for note in cfg_notes:
                     _log_verbose(verbose, note)
                 started = time.monotonic()
                 try:
-                    response = active_client.models.generate_content(
-                        model=active_model,
-                        contents=contents,
-                        config=config,
-                    )
+                    try:
+                        response = active_client.models.generate_content(
+                            model=active_model,
+                            contents=contents,
+                            config=config,
+                        )
+                    except Exception as first_exc:
+                        if web_search_active and _is_grounding_unsupported_error(first_exc):
+                            _log_verbose(
+                                verbose,
+                                f"grounding unavailable on {active_model}, retrying without web search: {first_exc}",
+                            )
+                            web_search_active = False
+                            fallback_cfg = _build_generate_config(
+                                FAIRY_PERSONA,
+                                temperature=0.7,
+                                model=active_model,
+                                thinking_level=resolved_thinking_level,
+                                use_web_search=False,
+                            )
+                            response = active_client.models.generate_content(
+                                model=active_model,
+                                contents=contents,
+                                config=fallback_cfg,
+                            )
+                        else:
+                            raise
                     elapsed = time.monotonic() - started
                     usage = getattr(response, "usage_metadata", None)
                     thoughts_tokens = getattr(usage, "thoughts_token_count", None)
@@ -1612,7 +1831,8 @@ def _execute_fairy_contents(
                     _log_verbose(
                         verbose,
                         f"ok model={active_model} effective_thinking={effective_level or 'default'} "
-                        f"elapsed={elapsed:.2f}s thoughts_tokens={thoughts_tokens} output_tokens={output_tokens}",
+                        f"web_search={web_search_active} elapsed={elapsed:.2f}s "
+                        f"thoughts_tokens={thoughts_tokens} output_tokens={output_tokens}",
                     )
                     break
                 except Exception as exc:
@@ -1660,6 +1880,7 @@ def _execute_fairy_contents(
                     token=token,
                     tts_synthesizer=tts_synthesizer,
                     audio_player=audio_player,
+                    verbose=verbose,
                 )
             if not spoke and notify_rainmeter and is_speech_token_current(token_path, token):
                 notify_rainmeter_ring(
@@ -1852,6 +2073,7 @@ def main(argv: list[str] | None = None) -> int:
             voice=args.tts_voice,
             rate=args.tts_rate,
             pitch=args.tts_pitch,
+            verbose=args.verbose,
         )
         if not ok:
             print("[警告] 语音合成或播放失败，请确认已安装 edge-tts 且网络可用。", file=sys.stderr)

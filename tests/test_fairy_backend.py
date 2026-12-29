@@ -1389,5 +1389,202 @@ class UpdateCommandTests(unittest.TestCase):
             self.assertEqual(events, ["synth:收到语音指令，开始升级。", "play", "refresh"])
 
 
+class NetworkWeatherAndTtsRetryTests(unittest.TestCase):
+    def test_persona_does_not_force_unprompted_hardware_or_sleep_roasts(self):
+        self.assertNotIn("顺便吐槽主人的作息或硬件负载", backend.FAIRY_PERSONA)
+        self.assertIn("[CMD:WEATHER]", backend.FAIRY_PERSONA)
+
+    def test_is_web_search_enabled(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(backend.is_web_search_enabled())
+        with mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "off"}, clear=True):
+            self.assertFalse(backend.is_web_search_enabled())
+            self.assertTrue(backend.is_web_search_enabled(explicit=True))
+        with mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "on"}, clear=True):
+            self.assertFalse(backend.is_web_search_enabled(explicit=False))
+
+    def test_is_grounding_unsupported_error(self):
+        self.assertTrue(backend._is_grounding_unsupported_error(RuntimeError("400 INVALID_ARGUMENT: google_search tool not supported")))
+        self.assertTrue(backend._is_grounding_unsupported_error(RuntimeError("403 PERMISSION_DENIED: grounding disabled")))
+        self.assertFalse(backend._is_grounding_unsupported_error(RuntimeError("503 UNAVAILABLE")))
+
+    def test_parse_weather_command(self):
+        self.assertEqual(backend._parse_weather_command("WEATHER"), (True, None))
+        self.assertEqual(backend._parse_weather_command("天气"), (True, None))
+        self.assertEqual(backend._parse_weather_command("实时天气:上海"), (True, "上海"))
+        self.assertEqual(backend._parse_weather_command("weather：New York"), (True, "New York"))
+        self.assertEqual(backend._parse_weather_command("SYSINFO"), (False, None))
+
+    def test_collect_weather_info_mocked_invalid_and_error(self):
+        sample_payload = {
+            "nearest_area": [{"areaName": [{"value": "Shanghai"}]}],
+            "current_condition": [
+                {
+                    "lang_zh-cn": [{"value": "多云"}],
+                    "temp_C": "18",
+                    "FeelsLikeC": "17",
+                    "humidity": "60",
+                    "windspeedKmph": "12",
+                }
+            ],
+        }
+        requested_urls: list[str] = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(sample_payload).encode("utf-8")
+
+        class _FakeOpener:
+            def open(self, req, timeout=6.0):
+                requested_urls.append(req.full_url)
+                return _FakeResp()
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            out = backend.collect_weather_info(opener=_FakeOpener())
+        self.assertEqual(requested_urls[0], "https://wttr.in/?format=j1&lang=zh-cn")
+        self.assertEqual(out, "[WEATHER] Shanghai：多云，18°C，体感 17°C，湿度 60%，风速 12km/h")
+
+        # City with spaces is URL-encoded and preferred over nearest_area.
+        out_city = backend.collect_weather_info("San Francisco", opener=_FakeOpener())
+        self.assertEqual(requested_urls[1], "https://wttr.in/San%20Francisco?format=j1&lang=zh-cn")
+        self.assertTrue(out_city.startswith("[WEATHER] San Francisco："))
+
+        # Reject shell metacharacters and path separators.
+        self.assertTrue(backend.collect_weather_info("Tokyo;ls", opener=_FakeOpener()).startswith("[WARN]"))
+        self.assertTrue(backend.collect_weather_info("a/b", opener=_FakeOpener()).startswith("[WARN]"))
+
+        class _BrokenOpener:
+            def open(self, _req, timeout=6.0):
+                raise RuntimeError("offline")
+
+        err_out = backend.collect_weather_info("Beijing", opener=_BrokenOpener())
+        self.assertIn("[WARN] 获取实时天气失败：offline", err_out)
+
+    def test_execute_command_routes_weather_aliases(self):
+        seen: list[str | None] = []
+
+        def fake_weather(city: str | None) -> str:
+            seen.append(city)
+            return f"[WEATHER] {city or 'auto'}：晴，20°C"
+
+        out1 = backend.execute_command("WEATHER", custom_apps={}, weather_handler=fake_weather)
+        out2 = backend.execute_command("天气:上海", custom_apps={}, weather_handler=fake_weather)
+        self.assertEqual(out1, "[WEATHER] auto：晴，20°C")
+        self.assertEqual(out2, "[WEATHER] 上海：晴，20°C")
+        self.assertEqual(seen, [None, "上海"])
+
+    def test_build_generate_config_with_web_search_dict_and_sdk(self):
+        cfg_dict = backend._build_generate_config(
+            "sys", 0.7, model="gemini-4-hydrogen", thinking_level="low", use_web_search=True
+        )
+        self.assertEqual(cfg_dict["tools"], [{"google_search": {}}])
+
+        class _FakeGoogleSearch:
+            pass
+
+        class _FakeTool:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class _FakeGenerateContentConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_types = SimpleNamespace(
+            GoogleSearch=_FakeGoogleSearch,
+            Tool=_FakeTool,
+            GenerateContentConfig=_FakeGenerateContentConfig,
+        )
+        fake_genai = SimpleNamespace(types=fake_types)
+        fake_google = SimpleNamespace(genai=fake_genai)
+        with mock.patch.dict(
+            sys.modules,
+            {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types},
+        ):
+            sdk_cfg = backend._build_generate_config(
+                "sys", 0.7, model="gemini-4-hydrogen", thinking_level=None, use_web_search=True
+            )
+        self.assertEqual(len(sdk_cfg.kwargs["tools"]), 1)
+        self.assertIsInstance(sdk_cfg.kwargs["tools"][0].kwargs["google_search"], _FakeGoogleSearch)
+
+    def test_execute_fairy_contents_retries_same_model_without_grounding_on_400(self):
+        class _GroundingFallbackModels:
+            def __init__(self):
+                self.calls: list[dict] = []
+
+            def generate_content(self, **kwargs):
+                self.calls.append(kwargs)
+                cfg = kwargs["config"]
+                if isinstance(cfg, dict) and cfg.get("tools"):
+                    raise RuntimeError("400 INVALID_ARGUMENT: google_search tool not supported on this tier")
+                return SimpleNamespace(text="今天多云。[CMD:WEATHER]")
+
+        fake_models = _GroundingFallbackModels()
+        fake_client = SimpleNamespace(models=fake_models)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            token_path = Path(tmp) / "speech.token"
+            with (
+                mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "on"}, clear=True),
+                mock.patch.object(backend, "collect_weather_info", return_value="[WEATHER] 上海：多云，18°C"),
+            ):
+                result = backend.ask_fairy(
+                    "今天的天气怎么样",
+                    output_path=out_path,
+                    notify_rainmeter=False,
+                    client=fake_client,
+                    tts_enabled=False,
+                    speech_token_path=token_path,
+                )
+
+        self.assertEqual(len(fake_models.calls), 2)
+        self.assertEqual(fake_models.calls[0]["model"], "gemini-4-hydrogen")
+        self.assertEqual(fake_models.calls[1]["model"], "gemini-4-hydrogen")
+        self.assertIn("tools", fake_models.calls[0]["config"])
+        self.assertNotIn("tools", fake_models.calls[1]["config"])
+        self.assertIn("[WEATHER] 上海：多云，18°C", result)
+        # [WEATHER] lines stay speakable so Fairy reads live weather aloud.
+        self.assertIn("上海：多云", backend.extract_speakable_text(result))
+
+    def test_synthesize_edge_tts_retries_after_tiny_mp3_and_error(self):
+        attempts = {"count": 0}
+
+        class _FakeCommunicate:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def save(self, path: str):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    Path(path).write_bytes(b"tiny")
+                elif attempts["count"] == 2:
+                    raise RuntimeError("transient websocket drop")
+                else:
+                    Path(path).write_bytes(b"\x00" * 512)
+
+        fake_edge_tts = SimpleNamespace(Communicate=_FakeCommunicate)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_mp3 = Path(tmp) / "reply.mp3"
+            with (
+                mock.patch.dict(sys.modules, {"edge_tts": fake_edge_tts}),
+                mock.patch.object(backend.time, "sleep"),
+            ):
+                ok = backend.synthesize_edge_tts(
+                    "你好",
+                    out_mp3,
+                    lead_silence_ms=0,
+                    retries=3,
+                )
+            self.assertTrue(ok)
+            self.assertEqual(attempts["count"], 3)
+            self.assertEqual(out_mp3.stat().st_size, 512)
+
+
 if __name__ == "__main__":
     unittest.main()
