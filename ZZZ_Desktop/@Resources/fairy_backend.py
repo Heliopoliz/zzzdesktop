@@ -1203,11 +1203,21 @@ def _default_launch_detached(argv: list[str]) -> None:
 
 
 def is_web_search_enabled(explicit: bool | None = None) -> bool:
-    """Return whether Gemini Google Search grounding is enabled."""
+    """Return whether Gemini Google Search grounding is enabled (opt-in; requires billed tier)."""
     if explicit is not None:
         return bool(explicit)
-    mode = os.environ.get("FAIRY_WEB_SEARCH", "on").strip().lower()
-    return mode not in {"0", "false", "off", "no", "none", "disabled"}
+    mode = os.environ.get("FAIRY_WEB_SEARCH", "off").strip().lower()
+    return mode in {"1", "true", "on", "yes", "enabled"}
+
+
+def _is_quota_429_error(exc: Exception) -> bool:
+    """Return True for HTTP 429 / RESOURCE_EXHAUSTED quota errors."""
+    if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
+        return True
+    if str(getattr(exc, "status", "") or "").upper() == "RESOURCE_EXHAUSTED":
+        return True
+    msg = str(exc).lower()
+    return any(needle in msg for needle in ("429", "resource_exhausted", "exceeded your current quota"))
 
 
 def _is_grounding_unsupported_error(exc: Exception) -> bool:
@@ -1804,7 +1814,9 @@ def _execute_fairy_contents(
                             config=config,
                         )
                     except Exception as first_exc:
-                        if web_search_active and _is_grounding_unsupported_error(first_exc):
+                        if web_search_active and (
+                            _is_grounding_unsupported_error(first_exc) or _is_quota_429_error(first_exc)
+                        ):
                             _log_verbose(
                                 verbose,
                                 f"grounding unavailable on {active_model}, retrying without web search: {first_exc}",

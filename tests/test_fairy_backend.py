@@ -1396,17 +1396,20 @@ class NetworkWeatherAndTtsRetryTests(unittest.TestCase):
 
     def test_is_web_search_enabled(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertTrue(backend.is_web_search_enabled())
+            self.assertFalse(backend.is_web_search_enabled())
         with mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "off"}, clear=True):
             self.assertFalse(backend.is_web_search_enabled())
             self.assertTrue(backend.is_web_search_enabled(explicit=True))
         with mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "on"}, clear=True):
+            self.assertTrue(backend.is_web_search_enabled())
             self.assertFalse(backend.is_web_search_enabled(explicit=False))
 
     def test_is_grounding_unsupported_error(self):
         self.assertTrue(backend._is_grounding_unsupported_error(RuntimeError("400 INVALID_ARGUMENT: google_search tool not supported")))
         self.assertTrue(backend._is_grounding_unsupported_error(RuntimeError("403 PERMISSION_DENIED: grounding disabled")))
         self.assertFalse(backend._is_grounding_unsupported_error(RuntimeError("503 UNAVAILABLE")))
+        self.assertTrue(backend._is_quota_429_error(RuntimeError("429 RESOURCE_EXHAUSTED: You exceeded your current quota")))
+        self.assertFalse(backend._is_quota_429_error(RuntimeError("503 UNAVAILABLE")))
 
     def test_parse_weather_command(self):
         self.assertEqual(backend._parse_weather_command("WEATHER"), (True, None))
@@ -1513,44 +1516,49 @@ class NetworkWeatherAndTtsRetryTests(unittest.TestCase):
         self.assertEqual(len(sdk_cfg.kwargs["tools"]), 1)
         self.assertIsInstance(sdk_cfg.kwargs["tools"][0].kwargs["google_search"], _FakeGoogleSearch)
 
-    def test_execute_fairy_contents_retries_same_model_without_grounding_on_400(self):
-        class _GroundingFallbackModels:
-            def __init__(self):
-                self.calls: list[dict] = []
+    def test_execute_fairy_contents_retries_same_model_without_grounding_on_400_and_429(self):
+        for err_msg in (
+            "400 INVALID_ARGUMENT: google_search tool not supported on this tier",
+            "429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.",
+        ):
+            class _GroundingFallbackModels:
+                def __init__(self, msg=err_msg):
+                    self.calls: list[dict] = []
+                    self._msg = msg
 
-            def generate_content(self, **kwargs):
-                self.calls.append(kwargs)
-                cfg = kwargs["config"]
-                if isinstance(cfg, dict) and cfg.get("tools"):
-                    raise RuntimeError("400 INVALID_ARGUMENT: google_search tool not supported on this tier")
-                return SimpleNamespace(text="今天多云。[CMD:WEATHER]")
+                def generate_content(self, **kwargs):
+                    self.calls.append(kwargs)
+                    cfg = kwargs["config"]
+                    if isinstance(cfg, dict) and cfg.get("tools"):
+                        raise RuntimeError(self._msg)
+                    return SimpleNamespace(text="今天多云。[CMD:WEATHER]")
 
-        fake_models = _GroundingFallbackModels()
-        fake_client = SimpleNamespace(models=fake_models)
-        with tempfile.TemporaryDirectory() as tmp:
-            out_path = Path(tmp) / "fairy_output.txt"
-            token_path = Path(tmp) / "speech.token"
-            with (
-                mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "on"}, clear=True),
-                mock.patch.object(backend, "collect_weather_info", return_value="[WEATHER] 上海：多云，18°C"),
-            ):
-                result = backend.ask_fairy(
-                    "今天的天气怎么样",
-                    output_path=out_path,
-                    notify_rainmeter=False,
-                    client=fake_client,
-                    tts_enabled=False,
-                    speech_token_path=token_path,
-                )
+            fake_models = _GroundingFallbackModels()
+            fake_client = SimpleNamespace(models=fake_models)
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = Path(tmp) / "fairy_output.txt"
+                token_path = Path(tmp) / "speech.token"
+                with (
+                    mock.patch.dict(os.environ, {"FAIRY_WEB_SEARCH": "on"}, clear=True),
+                    mock.patch.object(backend, "collect_weather_info", return_value="[WEATHER] 上海：多云，18°C"),
+                ):
+                    result = backend.ask_fairy(
+                        "今天的天气怎么样",
+                        output_path=out_path,
+                        notify_rainmeter=False,
+                        client=fake_client,
+                        tts_enabled=False,
+                        speech_token_path=token_path,
+                    )
 
-        self.assertEqual(len(fake_models.calls), 2)
-        self.assertEqual(fake_models.calls[0]["model"], "gemini-4-hydrogen")
-        self.assertEqual(fake_models.calls[1]["model"], "gemini-4-hydrogen")
-        self.assertIn("tools", fake_models.calls[0]["config"])
-        self.assertNotIn("tools", fake_models.calls[1]["config"])
-        self.assertIn("[WEATHER] 上海：多云，18°C", result)
-        # [WEATHER] lines stay speakable so Fairy reads live weather aloud.
-        self.assertIn("上海：多云", backend.extract_speakable_text(result))
+            self.assertEqual(len(fake_models.calls), 2)
+            self.assertEqual(fake_models.calls[0]["model"], "gemini-4-hydrogen")
+            self.assertEqual(fake_models.calls[1]["model"], "gemini-4-hydrogen")
+            self.assertIn("tools", fake_models.calls[0]["config"])
+            self.assertNotIn("tools", fake_models.calls[1]["config"])
+            self.assertIn("[WEATHER] 上海：多云，18°C", result)
+            # [WEATHER] lines stay speakable so Fairy reads live weather aloud.
+            self.assertIn("上海：多云", backend.extract_speakable_text(result))
 
     def test_synthesize_edge_tts_retries_after_tiny_mp3_and_error(self):
         attempts = {"count": 0}

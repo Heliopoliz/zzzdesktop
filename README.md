@@ -69,7 +69,7 @@ For full walkthroughs, ZIP install, font tips, and troubleshooting, see **[`SETU
    setx FAIRY_THINKING_LEVEL "low"                                      # minimal|low|medium|high|xhigh|default
    setx FAIRY_FALLBACK_MODELS "gemini-4-hydrogen,gemini-3.5-flash-lite" # or "none" to disable
    setx FAIRY_HTTP_TIMEOUT_MS "20000"                                   # per-model timeout in ms (min 1000)
-   setx FAIRY_WEB_SEARCH "on"                                           # Google Search grounding (auto-fallback if unsupported)
+   setx FAIRY_WEB_SEARCH "on"                                           # optional: Google Search grounding (requires billed Tier 1 key)
    setx FAIRY_LOCATION "Shanghai"                                       # optional default city for free wttr.in [CMD:WEATHER]
    ```
 4. *(Optional)* Drop font files (`Orbitron`, `Rajdhani`, `Source Han Sans`) into `ZZZ_Desktop\@Resources\Fonts\`. Rainmeter loads them automatically.
