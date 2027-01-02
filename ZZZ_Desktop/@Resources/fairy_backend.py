@@ -263,6 +263,124 @@ def atomic_write_text(path: Path, content: str) -> None:
                 pass
 
 
+def _set_clipboard_windows(text: str, *, retries: int = 5, retry_delay: float = 0.05) -> bool:
+    """Write full Unicode text (CRLF) to the Windows clipboard via 64-bit-safe ctypes."""
+    cf_unicodetext = 13
+    gmem_moveable = 0x0002
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    raw = normalized.encode("utf-16-le") + b"\x00\x00"
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.c_int
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+
+    opened = False
+    for attempt in range(max(1, retries)):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        if attempt + 1 < retries:
+            time.sleep(retry_delay)
+    if not opened:
+        return False
+
+    hmem = None
+    owns_hmem = False
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        hmem = kernel32.GlobalAlloc(gmem_moveable, len(raw))
+        if not hmem:
+            return False
+        owns_hmem = True
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(cf_unicodetext, hmem):
+            return False
+        # Clipboard owns hmem after SetClipboardData succeeds.
+        owns_hmem = False
+        return True
+    finally:
+        if owns_hmem and hmem:
+            kernel32.GlobalFree(hmem)
+        user32.CloseClipboard()
+
+
+def copy_text_to_clipboard(text: str) -> bool:
+    """Copy Unicode text to the OS clipboard without external Python dependencies."""
+    if sys.platform == "win32":
+        try:
+            return _set_clipboard_windows(text)
+        except Exception:
+            return False
+
+    candidates = (
+        ("pbcopy", []),
+        ("wl-copy", []),
+        ("xclip", ["-selection", "clipboard"]),
+        ("xsel", ["--clipboard", "--input"]),
+    )
+    for exe, args in candidates:
+        resolved = shutil.which(exe)
+        if not resolved:
+            continue
+        try:
+            proc = subprocess.run(
+                [resolved, *args],
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5.0,
+            )
+            if proc.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def copy_reply_to_clipboard(
+    output_path: Path | None = None,
+    *,
+    clipboard_fn: Callable[[str], bool] | None = None,
+) -> tuple[bool, str]:
+    """Read fairy_output.txt and copy its full UTF-8 content to the clipboard."""
+    target = Path(output_path) if output_path is not None else DEFAULT_OUTPUT_PATH
+    try:
+        content = target.read_text(encoding="utf-8")
+    except OSError:
+        return False, "[警告] 暂无可复制的回复。"
+    if not content.strip():
+        return False, "[警告] 暂无可复制的回复。"
+    writer = copy_text_to_clipboard if clipboard_fn is None else clipboard_fn
+    if not writer(content):
+        return False, "[警告] 写入剪贴板失败。"
+    return True, content
+
+
 def find_rainmeter_exe(explicit_path: str | None = None) -> str | None:
     """Locate Rainmeter.exe from explicit path, environment, default dirs, or PATH."""
     candidates: list[str] = []
@@ -2048,6 +2166,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tts-pitch", default=None, help=f"edge-tts pitch override (default: {DEFAULT_TTS_PITCH})")
     parser.add_argument("--speak", metavar="TEXT", default=None, help="Synthesize and speak TEXT with edge-tts and exit")
     parser.add_argument("--no-rainmeter", action="store_true", help="Disable sending Rainmeter bangs")
+    parser.add_argument("--copy-reply", action="store_true", help="Copy the full UTF-8 content of --output to the clipboard and exit")
     parser.add_argument("--check-metrics", metavar="KIND", default=None, help="Print local hardware metrics (SYSINFO/CPU/RAM/GPU/DISK/BATTERY) and exit")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print model selection, timing, and thinking-token diagnostics to stderr")
     parser.add_argument("query", nargs="*", help="Prompt text for Fairy")
@@ -2058,6 +2177,13 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio_utf8()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.copy_reply:
+        ok, payload = copy_reply_to_clipboard(Path(args.output))
+        if not ok:
+            print(payload, file=sys.stderr)
+            return 1
+        return 0
 
     if args.list_models:
         try:

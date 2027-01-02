@@ -1593,6 +1593,43 @@ class NetworkWeatherAndTtsRetryTests(unittest.TestCase):
             self.assertEqual(attempts["count"], 3)
             self.assertEqual(out_mp3.stat().st_size, 512)
 
+    def test_copy_reply_to_clipboard_and_cli(self):
+        copied: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "fairy_output.txt"
+            ok_missing, msg_missing = backend.copy_reply_to_clipboard(out_path, clipboard_fn=lambda s: (copied.append(s), True)[1])
+            self.assertFalse(ok_missing)
+            self.assertTrue(msg_missing.startswith("[警告]"))
+
+            out_path.write_text("   \n", encoding="utf-8")
+            ok_empty, _ = backend.copy_reply_to_clipboard(out_path, clipboard_fn=lambda s: (copied.append(s), True)[1])
+            self.assertFalse(ok_empty)
+
+            sample = '你好，"绳匠"！\n[WEATHER] 上海：多云，18°C'
+            out_path.write_text(sample, encoding="utf-8")
+            ok, payload = backend.copy_reply_to_clipboard(out_path, clipboard_fn=lambda s: (copied.append(s), True)[1])
+            self.assertTrue(ok)
+            self.assertEqual(payload, sample)
+            self.assertEqual(copied, [sample])
+
+            ok_fail, msg_fail = backend.copy_reply_to_clipboard(out_path, clipboard_fn=lambda _s: False)
+            self.assertFalse(ok_fail)
+            self.assertIn("剪贴板", msg_fail)
+
+            with mock.patch.object(backend, "copy_reply_to_clipboard", return_value=(True, sample)) as mock_copy:
+                rc = backend.main(["--copy-reply", "--output", str(out_path)])
+            self.assertEqual(rc, 0)
+            mock_copy.assert_called_once_with(out_path)
+
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(backend, "copy_reply_to_clipboard", return_value=(False, "[警告] 写入剪贴板失败。")),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc_fail = backend.main(["--copy-reply", "--output", str(out_path)])
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("剪贴板", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

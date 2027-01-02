@@ -205,6 +205,7 @@ Rainmeter loads fonts in `@Resources\Fonts\` automatically when the skin loads �
   - `你好，介绍一下你自己` — Text appears immediately, Fairy speaks aloud while the eye waves in **Speaking** mode, then returns to **Standby** when audio finishes.
   - `帮我看看系统状态` — Appends live `[SYS]` CPU/RAM/Disk metrics (not read aloud).
   - `打开记事本` — Launches Notepad safely via allowlist (`shell=False`) and appends `[EXEC] 已启动: notepad`.
+- **Copy Fairy's full reply:** Click **`COPY`** next to the input bar (flashes **`COPIED`**), **double-click** the reply text, or right-click the Terminal → **Copy Last Reply** to copy the entire unclipped UTF-8 response (including quotes, Chinese, and multiline status lines) to your clipboard.
 - **Test voice input (`MIC` and `WAKE` buttons):**
   - Click **`MIC`** next to the input bar, wait for the chime, and speak a command in Chinese or English (recording stops automatically after a brief pause).
   - Click **`WAKE OFF`** to toggle it to **`WAKE ON`**, then say **`"Hi Fairy"`**, wait for Fairy to reply **`"我在"`** (or the chime if offline/muted), and speak your command. Click **`WAKE ON`** again to stop background listening.

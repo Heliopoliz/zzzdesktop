@@ -325,6 +325,34 @@ class TerminalSkinTests(unittest.TestCase):
         ):
             self.assertIn(token, badge_action)
 
+    def test_copy_reply_controls(self):
+        rainmeter = section_dict(self.sections, "Rainmeter")
+        self.assertEqual(rainmeter.get("ContextTitle2"), "Copy Last Reply")
+        self.assertIn('"--copy-reply"', rainmeter.get("ContextAction2", ""))
+
+        variables = section_dict(self.sections, "Variables")
+        self.assertEqual(variables.get("CopyLabel"), "COPY")
+        self.assertEqual(variables.get("CopyFlashTicks"), "0")
+
+        flash = section_dict(self.sections, "MeasureCopyFlash")
+        self.assertEqual(flash.get("Measure"), "Calc")
+        self.assertEqual(flash.get("Disabled"), "1")
+        self.assertEqual(flash.get("DynamicVariables"), "1")
+        self.assertIn("DisableMeasure MeasureCopyFlash", flash.get("IfBelowAction", ""))
+
+        copy_btn = section_dict(self.sections, "MeterCopyButton")
+        self.assertEqual(copy_btn.get("DynamicVariables"), "1")
+        self.assertEqual(copy_btn.get("Text"), "#CopyLabel#")
+        for action in (
+            copy_btn.get("LeftMouseUpAction", ""),
+            section_dict(self.sections, "MeterFairyText").get("LeftMouseDoubleClickAction", ""),
+            rainmeter.get("ContextAction2", ""),
+        ):
+            self.assertIn('"#@#fairy_backend.py"', action)
+            self.assertIn('"--copy-reply"', action)
+            self.assertIn('"#@#fairy_output.txt"', action)
+            self.assertIn("EnableMeasure MeasureCopyFlash", action)
+
 
 if __name__ == "__main__":
     unittest.main()

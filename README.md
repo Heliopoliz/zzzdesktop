@@ -10,7 +10,7 @@ Zenless Zone Zero (绝区零) themed Windows desktop suite built with native **R
 | :--- | :--- | :--- |
 | `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with optional Google Search grounding (`FAIRY_WEB_SEARCH`), free `wttr.in` weather (`[CMD:WEATHER]`), native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice with retry, official GitHub Releases auto-updater, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
 | `04_Fairy_Terminal/CoreRing/` | Ready | 60FPS Direct2D Fairy H.D.D. Eye with Standby / Thinking / outward-wave Speaking states |
-| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, `MIC` push-to-talk, `WAKE OFF` / `WAKE ON` toggle, and `NEW vX.Y.Z` update badge |
+| `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, one-click `COPY` (full reply, double-click / context menu), `MIC` push-to-talk, `WAKE OFF` / `WAKE ON` toggle, and `NEW vX.Y.Z` update badge |
 | `01_SystemMonitor/` | Planned | Reserved for CPU / GPU / RAM bars |
 | `02_Clock_Weather/` | Planned | Reserved for stylized ZZZ typography clock & date |
 | `03_QuickLaunch_Files/` | Planned | Reserved for app shortcuts & file management tiles |
