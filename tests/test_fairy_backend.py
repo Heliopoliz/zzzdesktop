@@ -27,6 +27,19 @@ def _load_backend():
 
 
 backend = _load_backend()
+_MEM_PATCHER: mock._patch | None = None
+
+
+def setUpModule() -> None:
+    global _MEM_PATCHER
+    mem_mod = backend._import_memory_module()
+    _MEM_PATCHER = mock.patch.object(mem_mod, "is_memory_enabled", return_value=False)
+    _MEM_PATCHER.start()
+
+
+def tearDownModule() -> None:
+    if _MEM_PATCHER is not None:
+        _MEM_PATCHER.stop()
 
 
 class _FakeModels:

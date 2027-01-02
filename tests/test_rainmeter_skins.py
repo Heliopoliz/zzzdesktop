@@ -59,6 +59,7 @@ class SuiteStructureTests(unittest.TestCase):
             RESOURCES_DIR / "Variables.inc",
             RESOURCES_DIR / "VERSION",
             RESOURCES_DIR / "fairy_backend.py",
+            RESOURCES_DIR / "fairy_memory.py",
             RESOURCES_DIR / "fairy_updater.py",
             RESOURCES_DIR / "fairy_voice.py",
             RESOURCES_DIR / "fairy_apps.json",

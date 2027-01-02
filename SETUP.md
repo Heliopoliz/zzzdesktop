@@ -227,7 +227,9 @@ All settings are optional. Set them with `setx` and **restart Rainmeter** afterw
 | `FAIRY_THINKING_LEVEL` | `low` | `minimal`, `low`, `medium`, `high`, `xhigh`, or `default` (auto-clamped per model). |
 | `FAIRY_HTTP_TIMEOUT_MS` | `20000` | Per-model HTTP timeout in milliseconds (minimum `1000`). |
 | `FAIRY_WEB_SEARCH` | `off` | Set to `on` to enable Gemini Google Search grounding (requires a billed Tier 1 API key; free-tier `429` auto-retries without tools). |
-| `FAIRY_LOCATION` | *(auto IP)* | Default city used by free zero-key `[CMD:WEATHER]` (`wttr.in`) when no city is spoken/specified (e.g., `Shanghai`). |
+| `FAIRY_MEMORY` | `on` | Persistent local memory (`%LOCALAPPDATA%\ZZZ_Desktop\fairy_memory.json`) for location, preferences, and recent turns. Set to `off` to disable. |
+| `FAIRY_MEMORY_PATH` | `%LOCALAPPDATA%\ZZZ_Desktop\fairy_memory.json` | Custom path for Fairy's local memory JSON file. |
+| `FAIRY_LOCATION` | *(auto IP / memory)* | Default city used by free zero-key `[CMD:WEATHER]` (`wttr.in`) when no city is spoken/specified (overrides remembered `location`). |
 | `FAIRY_TTS` | `edge` (enabled) | Set to `off` (or `0`, `false`, `no`, `none`, `disabled`) to mute voice output globally. |
 | `FAIRY_TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | Any `edge-tts` voice (e.g., `zh-CN-XiaoyiNeural`, `en-US-AriaNeural`). |
 | `FAIRY_TTS_RATE` | `+6%` | Speech speed adjustment (e.g., `+0%`, `+12%`, `-5%`). |

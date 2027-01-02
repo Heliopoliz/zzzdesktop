@@ -572,7 +572,7 @@ def resolve_tts_config(
     return resolved_voice, resolved_rate, resolved_pitch
 
 
-_NON_SPEAKABLE_PREFIXES = ("[SYS]", "[EXEC]", "[WARN]", "[DENIED]", "[FAIRY", "[警告]", "[UPDATE]")
+_NON_SPEAKABLE_PREFIXES = ("[SYS]", "[EXEC]", "[WARN]", "[DENIED]", "[FAIRY", "[警告]", "[UPDATE]", "[MEM]")
 
 
 def extract_speakable_text(text: str) -> str:
@@ -1382,14 +1382,30 @@ def _parse_weather_command(raw_cmd: str) -> tuple[bool, str | None]:
     return True, (city or None)
 
 
+def _import_memory_module() -> Any:
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    import fairy_memory
+
+    return fairy_memory
+
+
 def collect_weather_info(
     city: str | None = None,
     *,
     timeout: float = 6.0,
     opener: Any | None = None,
+    memory_path: Path | None = None,
 ) -> str:
-    """Fetch current weather from wttr.in (zero API key, auto IP location if city omitted)."""
+    """Fetch current weather from wttr.in (zero API key; falls back to FAIRY_LOCATION or remembered location)."""
     raw_city = (city or "").strip() or os.environ.get("FAIRY_LOCATION", "").strip()
+    if not raw_city:
+        try:
+            mem = _import_memory_module()
+            if mem.is_memory_enabled():
+                raw_city = (mem.get_remembered_location(memory_path) or "").strip()
+        except Exception:
+            pass
     if raw_city and (SHELL_META_PATTERN.search(raw_city) or len(raw_city) > 64 or "/" in raw_city or "\\" in raw_city):
         return "[WARN] 无法识别天气城市名称。"
 
@@ -1451,6 +1467,7 @@ def execute_command(
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
     weather_handler: Callable[[str | None], str] | None = None,
+    memory_handler: Callable[[str, str], str] | None = None,
 ) -> str:
     """Execute one allowlisted [CMD:...] tag safely without invoking a shell."""
     raw = cmd.strip()
@@ -1462,6 +1479,24 @@ def execute_command(
         if weather_handler is not None:
             return weather_handler(weather_city)
         return collect_weather_info(weather_city)
+
+    try:
+        mem = _import_memory_module()
+        mem_parsed = mem.parse_memory_command(raw)
+    except Exception:
+        mem = None
+        mem_parsed = None
+    if mem_parsed is not None:
+        action, payload = mem_parsed
+        if memory_handler is not None:
+            return memory_handler(action, payload)
+        if mem is None or not mem.is_memory_enabled():
+            return "[MEM] 本地记忆功能已关闭。"
+        if action == "CLEAR_MEM":
+            return mem.clear_memory()[1]
+        if action == "FORGET":
+            return mem.forget_entry(payload)[1]
+        return mem.handle_memory_payload(payload)[1]
 
     if UNSAFE_ALIAS_PATTERN.search(raw):
         return f"[DENIED] 未授权或不支持的指令: {raw}"
@@ -1503,6 +1538,7 @@ def process_fairy_reply(
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
     weather_handler: Callable[[str | None], str] | None = None,
+    memory_handler: Callable[[str, str], str] | None = None,
 ) -> str:
     """Strip [CMD:...] tags, execute them safely, and append status lines."""
     cleaned_reply, commands = parse_command_tags(raw_reply)
@@ -1514,6 +1550,7 @@ def process_fairy_reply(
             launcher=launcher,
             update_handler=update_handler,
             weather_handler=weather_handler,
+            memory_handler=memory_handler,
         )
         for cmd in commands
     ]
@@ -1821,6 +1858,7 @@ def _execute_fairy_contents(
     contents: Any | None,
     *,
     empty_warning: str,
+    user_summary: str | None = None,
     output_path: Path | None = None,
     rainmeter_exe: str | None = None,
     ring_config: str | None = DEFAULT_RING_CONFIG,
@@ -1833,6 +1871,9 @@ def _execute_fairy_contents(
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
+    memory_enabled: bool | None = None,
+    memory_path: Path | None = None,
+    memory_handler: Callable[[str, str], str] | None = None,
     tts_enabled: bool | None = None,
     tts_voice: str | None = None,
     tts_rate: str | None = None,
@@ -1849,6 +1890,28 @@ def _execute_fairy_contents(
     result_text = ""
     succeeded = False
     pending_refresh = [False]
+    memory_cleared = [False]
+
+    try:
+        mem_mod = _import_memory_module()
+        mem_active = mem_mod.is_memory_enabled(memory_enabled)
+        resolved_mem_path = mem_mod.resolve_memory_path(memory_path)
+    except Exception:
+        mem_mod = None
+        mem_active = False
+        resolved_mem_path = None
+
+    def _default_memory_handler(action: str, payload: str) -> str:
+        if not mem_active or mem_mod is None:
+            return "[MEM] 本地记忆功能已关闭。"
+        if action == "CLEAR_MEM":
+            memory_cleared[0] = True
+            return mem_mod.clear_memory(resolved_mem_path)[1]
+        if action == "FORGET":
+            return mem_mod.forget_entry(payload, resolved_mem_path)[1]
+        return mem_mod.handle_memory_payload(payload, resolved_mem_path)[1]
+
+    active_memory_handler = _default_memory_handler if memory_handler is None else memory_handler
 
     def _default_update_handler(action: str) -> str:
         if str(SCRIPT_DIR) not in sys.path:
@@ -1889,6 +1952,11 @@ def _execute_fairy_contents(
 
     active_update_handler = _default_update_handler if update_handler is None else update_handler
 
+    def _weather_with_memory(city: str | None) -> str:
+        if city or not mem_active or memory_path is None:
+            return collect_weather_info(city)
+        return collect_weather_info(city, memory_path=resolved_mem_path)
+
     try:
         if contents is None:
             result_text = empty_warning
@@ -1900,13 +1968,19 @@ def _execute_fairy_contents(
                     raise RuntimeError("未检测到环境变量 GEMINI_API_KEY")
                 active_client = _get_genai_client(api_key, fast_fail=True)
 
+            active_persona = FAIRY_PERSONA
+            if mem_active and mem_mod is not None:
+                mem_prompt = mem_mod.format_memory_prompt(resolved_mem_path)
+                if mem_prompt:
+                    active_persona = f"{FAIRY_PERSONA}\n\n{mem_prompt}"
+
             model_chain = resolve_model_chain(model, fallback_models=fallback_models)
             resolved_thinking_level = resolve_thinking_level(thinking_level)
             web_search_active = is_web_search_enabled()
             _log_verbose(
                 verbose,
                 f"chain={model_chain} thinking={resolved_thinking_level or 'default'} "
-                f"web_search={web_search_active} timeout_ms={resolve_http_timeout_ms()} "
+                f"web_search={web_search_active} memory={mem_active} timeout_ms={resolve_http_timeout_ms()} "
                 f"sdk={_get_genai_sdk_version()}",
             )
             response = None
@@ -1914,7 +1988,7 @@ def _execute_fairy_contents(
                 cfg_notes: list[str] = []
                 effective_level = _effective_thinking_level(active_model, resolved_thinking_level)
                 config = _build_generate_config(
-                    FAIRY_PERSONA,
+                    active_persona,
                     temperature=0.7,
                     model=active_model,
                     thinking_level=resolved_thinking_level,
@@ -1941,7 +2015,7 @@ def _execute_fairy_contents(
                             )
                             web_search_active = False
                             fallback_cfg = _build_generate_config(
-                                FAIRY_PERSONA,
+                                active_persona,
                                 temperature=0.7,
                                 model=active_model,
                                 thinking_level=resolved_thinking_level,
@@ -1982,8 +2056,15 @@ def _execute_fairy_contents(
                     custom_apps=custom_apps,
                     launcher=launcher,
                     update_handler=active_update_handler,
+                    weather_handler=_weather_with_memory,
+                    memory_handler=active_memory_handler,
                 )
                 succeeded = True
+                if mem_active and mem_mod is not None and not memory_cleared[0]:
+                    try:
+                        mem_mod.record_turn(user_summary or "", result_text, path=resolved_mem_path)
+                    except Exception:
+                        pass
     except ImportError as exc:
         result_text = f"[警告] 缺少依赖 google-genai，请先安装依赖：{exc}"
     except Exception as exc:
@@ -2043,6 +2124,9 @@ def ask_fairy(
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
+    memory_enabled: bool | None = None,
+    memory_path: Path | None = None,
+    memory_handler: Callable[[str, str], str] | None = None,
     tts_enabled: bool | None = None,
     tts_voice: str | None = None,
     tts_rate: str | None = None,
@@ -2057,6 +2141,7 @@ def ask_fairy(
     return _execute_fairy_contents(
         query or None,
         empty_warning="[警告] 未检测到有效指令，请重新输入。",
+        user_summary=query,
         output_path=output_path,
         rainmeter_exe=rainmeter_exe,
         ring_config=ring_config,
@@ -2069,6 +2154,9 @@ def ask_fairy(
         custom_apps=custom_apps,
         launcher=launcher,
         update_handler=update_handler,
+        memory_enabled=memory_enabled,
+        memory_path=memory_path,
+        memory_handler=memory_handler,
         tts_enabled=tts_enabled,
         tts_voice=tts_voice,
         tts_rate=tts_rate,
@@ -2097,6 +2185,9 @@ def ask_fairy_audio(
     custom_apps: dict[str, list[str]] | None = None,
     launcher: Callable[[list[str]], Any] | None = None,
     update_handler: Callable[[str], str] | None = None,
+    memory_enabled: bool | None = None,
+    memory_path: Path | None = None,
+    memory_handler: Callable[[str, str], str] | None = None,
     tts_enabled: bool | None = None,
     tts_voice: str | None = None,
     tts_rate: str | None = None,
@@ -2115,6 +2206,7 @@ def ask_fairy_audio(
     return _execute_fairy_contents(
         contents,
         empty_warning="[警告] 未采集到有效语音，请重试。",
+        user_summary="(语音指令)",
         output_path=output_path,
         rainmeter_exe=rainmeter_exe,
         ring_config=ring_config,
@@ -2127,6 +2219,9 @@ def ask_fairy_audio(
         custom_apps=custom_apps,
         launcher=launcher,
         update_handler=update_handler,
+        memory_enabled=memory_enabled,
+        memory_path=memory_path,
+        memory_handler=memory_handler,
         tts_enabled=tts_enabled,
         tts_voice=tts_voice,
         tts_rate=tts_rate,
@@ -2167,6 +2262,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--speak", metavar="TEXT", default=None, help="Synthesize and speak TEXT with edge-tts and exit")
     parser.add_argument("--no-rainmeter", action="store_true", help="Disable sending Rainmeter bangs")
     parser.add_argument("--copy-reply", action="store_true", help="Copy the full UTF-8 content of --output to the clipboard and exit")
+    parser.add_argument("--no-memory", action="store_true", help="Disable reading/writing persistent local memory for this run")
+    parser.add_argument("--memory-file", metavar="PATH", default=None, help="Override path to fairy_memory.json")
+    parser.add_argument("--show-memory", action="store_true", help="Print Fairy's remembered profile, facts, and history and exit")
+    parser.add_argument("--remember", metavar="KEY=VALUE", default=None, help="Save a profile entry or fact into Fairy's memory and exit")
+    parser.add_argument("--forget", metavar="TARGET", default=None, help="Remove a remembered profile key or matching fact and exit")
+    parser.add_argument("--clear-memory", action="store_true", help="Clear all of Fairy's persistent memory and exit")
     parser.add_argument("--check-metrics", metavar="KIND", default=None, help="Print local hardware metrics (SYSINFO/CPU/RAM/GPU/DISK/BATTERY) and exit")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print model selection, timing, and thinking-token diagnostics to stderr")
     parser.add_argument("query", nargs="*", help="Prompt text for Fairy")
@@ -2178,12 +2279,33 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    memory_path = Path(args.memory_file) if args.memory_file is not None else None
+
     if args.copy_reply:
         ok, payload = copy_reply_to_clipboard(Path(args.output))
         if not ok:
             print(payload, file=sys.stderr)
             return 1
         return 0
+
+    if args.show_memory:
+        print(_import_memory_module().format_memory_summary(memory_path))
+        return 0
+
+    if args.remember is not None:
+        ok, msg = _import_memory_module().handle_memory_payload(args.remember, memory_path)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+
+    if args.forget is not None:
+        ok, msg = _import_memory_module().forget_entry(args.forget, memory_path)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+
+    if args.clear_memory:
+        ok, msg = _import_memory_module().clear_memory(memory_path)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
 
     if args.list_models:
         try:
@@ -2242,6 +2364,8 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
             fallback_models=fallback_models,
             thinking_level=args.thinking_level,
+            memory_enabled=False if args.no_memory else None,
+            memory_path=memory_path,
             tts_enabled=False if args.no_tts else None,
             tts_voice=args.tts_voice,
             tts_rate=args.tts_rate,
@@ -2268,6 +2392,8 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         fallback_models=fallback_models,
         thinking_level=args.thinking_level,
+        memory_enabled=False if args.no_memory else None,
+        memory_path=memory_path,
         tts_enabled=False if args.no_tts else None,
         tts_voice=args.tts_voice,
         tts_rate=args.tts_rate,

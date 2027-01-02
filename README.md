@@ -8,7 +8,7 @@ Zenless Zone Zero (绝区零) themed Windows desktop suite built with native **R
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with optional Google Search grounding (`FAIRY_WEB_SEARCH`), free `wttr.in` weather (`[CMD:WEATHER]`), native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice with retry, official GitHub Releases auto-updater, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
+| `@Resources/` AI & Command Backend | Ready | Gemini `generateContent` (`gemini-4-hydrogen`, `low` thinking) with persistent local memory (`fairy_memory.py`), optional Google Search grounding (`FAIRY_WEB_SEARCH`), free `wttr.in` weather (`[CMD:WEATHER]`), native audio input, fast `503`/`429`/timeout fallback, offline Vosk `"Hi Fairy"` wake word, `edge-tts` voice with retry, official GitHub Releases auto-updater, safe `[CMD:...]` allowlist & metrics, `--verbose` diagnostics |
 | `04_Fairy_Terminal/CoreRing/` | Ready | 60FPS Direct2D Fairy H.D.D. Eye with Standby / Thinking / outward-wave Speaking states |
 | `04_Fairy_Terminal/Terminal/` | Ready | 45° chamfered interactive prompt terminal with live UTF-8 `WebParser` bridge, one-click `COPY` (full reply, double-click / context menu), `MIC` push-to-talk, `WAKE OFF` / `WAKE ON` toggle, and `NEW vX.Y.Z` update badge |
 | `01_SystemMonitor/` | Planned | Reserved for CPU / GPU / RAM bars |
@@ -24,7 +24,8 @@ ZZZ_Desktop/
 │   ├── Variables.inc           # Shared RGBA colors, typography, chamfer metrics, config names
 │   ├── VERSION                 # Installed suite version compared against GitHub Releases
 │   ├── fairy_apps.json         # Optional custom allowlisted app aliases (shell=False)
-│   ├── fairy_backend.py        # Gemini API bridge, native audio input, Rainmeter bang notifier & safe [CMD:...] handler
+│   ├── fairy_backend.py        # Gemini API bridge, native audio input, clipboard copy & safe [CMD:...] handler
+│   ├── fairy_memory.py         # Local persistent memory (user profile, facts, rolling history)
 │   ├── fairy_updater.py        # Official GitHub Releases checker & safe Git/ZIP self-updater
 │   ├── fairy_voice.py          # Offline Vosk "Hi Fairy" wake-word daemon & push-to-talk microphone capture
 │   └── fairy_output.txt        # UTF-8 IPC bridge file created at runtime (git-ignored)
@@ -173,6 +174,21 @@ setx FAIRY_GITHUB_TOKEN "<token>"            # optional, raises GitHub API rate 
 ## Safe `[CMD:...]` Command Parser
 
 Fairy's persona can append up to 3 `[CMD:...]` tags to a reply. The backend strips the tags before writing the text to `fairy_output.txt`, executes each allowed command **without a shell** (`shell=False`), and appends concise status lines.
+
+### Persistent Local Memory Tags
+Stored locally outside the Git repository (`%LOCALAPPDATA%\ZZZ_Desktop\fairy_memory.json` on Windows), surviving restarts and updates:
+- `[CMD:MEM:location=城市名]` / `[CMD:MEM:键=值]` / `[CMD:MEM:fact=内容]` — saves user profile info or durable facts (also used automatically as the default city for `[CMD:WEATHER]` when `FAIRY_LOCATION` is unset).
+- `[CMD:FORGET:键名或关键词]` — removes a remembered profile entry or matching fact.
+- `[CMD:CLEAR_MEM]` — clears all stored profile data, facts, and recent conversation turns.
+
+```powershell
+# Inspect or manage Fairy's memory from PowerShell
+python ZZZ_Desktop\@Resources\fairy_backend.py --show-memory
+python ZZZ_Desktop\@Resources\fairy_backend.py --remember "location=Shanghai"
+python ZZZ_Desktop\@Resources\fairy_backend.py --forget "location"
+python ZZZ_Desktop\@Resources\fairy_backend.py --clear-memory
+# Optional env vars: FAIRY_MEMORY=off | FAIRY_MEMORY_PATH=<path>
+```
 
 ### Live Weather Tag (Zero API Key)
 - `[CMD:WEATHER]` / `[CMD:WEATHER:城市名]` (`天气`, `实时天气`) — fetches current conditions from free `wttr.in` (uses `FAIRY_LOCATION` or IP geolocation when omitted; read aloud by TTS).
